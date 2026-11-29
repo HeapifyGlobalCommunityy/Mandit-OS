@@ -6,6 +6,7 @@ stream). Every POST is authenticated on its own, like any agent request.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Annotated, Any
 
@@ -63,7 +64,15 @@ async def _read(request: Request) -> GatewayRequest:
         if size > MAX_BODY_BYTES:
             raise GatewayError(413, "PAYLOAD_TOO_LARGE", f"Body exceeds {MAX_BODY_BYTES} bytes")
         chunks.append(chunk)
-    return GatewayRequest(request.method, str(request.url), request.headers, b"".join(chunks))
+    url = request.url
+    if (raw_path := request.scope.get("raw_path")) is not None:
+        url = url.replace(
+            path=raw_path.decode("ascii"),
+            query=request.scope["query_string"].decode("ascii"),
+            fragment="",
+        )
+    peer_hash = hashlib.sha256(request.client.host.encode()).hexdigest() if request.client else None
+    return GatewayRequest(request.method, str(url), request.headers, b"".join(chunks), peer_hash)
 
 
 def _json(body: bytes) -> Any:

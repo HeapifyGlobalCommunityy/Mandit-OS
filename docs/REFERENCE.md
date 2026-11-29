@@ -530,7 +530,7 @@ Rule: **the database write that records a decision or state change and the ledge
 
 1. An operator registers an agent with an Ed25519 public key (JWK).
 2. The agent runtime (never the LLM) proves possession of the key through a challenge and receives a **KYA JWT**. The JWT is valid for at most 15 minutes and carries `cnf.jkt`, the thumbprint of the agent key.
-3. Every agent request is signed per RFC 9421 over `@method`, `@target-uri`, `content-digest`, `authorization` and `mandit-transaction-id`, with the signature parameters `created`, `nonce`, `keyid` and `alg`.
+3. Every agent request is signed per RFC 9421 over `@method`, `@target-uri`, `content-digest` and `authorization`, plus `mandit-transaction-id` and `x-mandit-ablation` whenever present. Required signature parameters are `created`, `nonce`, `keyid` and `alg`.
 4. The gateway verifies, in order: the JWT signature and the pinned `alg`; `exp` and `nbf`; `aud`; agent and operator status; the HTTP signature against the key whose thumbprint equals `cnf.jkt`; `created` within ±60 seconds; nonce unseen (Redis `SET NX EX 300`); `Content-Digest` against the body; and the tool scope.
 
 The full specification is in [01-identity-and-mandate.md §5](modules/01-identity-and-mandate.md#5-agent-authentication-protocol).
@@ -1204,6 +1204,7 @@ Status values: `Planned`, `Implemented`, `Tested` (corpus passing in CI), `Phase
 | 2026-11-26 | Added T19 (scanner SSRF) and two residual risks found in the Team 2 safety-scanning review | Team 2 |
 | 2026-11-27 | T2: operator verification gate and one-key-one-agent uniqueness at agent registration, with corpus cases `impersonation/ATK-IMP-007` and `008`. T2 status stays Planned. | Team 1 |
 | 2026-11-29 | T4: tool gateway implemented (fixed tool set, scopes, strict schemas, mandate egress allowlist, guarded `web.fetch`), with corpus case `tool-misuse/ATK-TOOL-202`. Request verification is still a dev stand-in, so T2 stays Planned. | Team 2 |
+| 2026-11-29 | T2: R4 replaces the gateway dev token with key-bound signed requests, registry status checks and shared Redis replay protection. `impersonation/requests/ATK-IMP-009` checks concurrent delivery across workers. R5 revocation management is separate. | Team 1 |
 
 ---
 

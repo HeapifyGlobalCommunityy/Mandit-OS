@@ -303,7 +303,7 @@ The pipeline (§5.1), all eight tools, untrusted wrapping (§5.4), `POST /mcp` a
 
 | Dependency | Phase 1 state |
 |---|---|
-| `verify_request` (Team 1) | Stand-in: one dev agent with a static token (`MANDIT_DEV_AGENT_TOKEN`), no RFC 9421 proof of possession |
+| `verify_request` (Team 1) | KYA and RFC 9421 verification against the identity registry, Redis nonce replay check |
 | Mandates (Team 1) | Stand-in: fixture file, no signature check |
 | Transactions (Team 5) | In memory |
 | Checkout snapshots, proposals (Team 3); decisions, payments (Team 4) | Not wired: `503 DEPENDENCY_UNAVAILABLE` (fail closed) |

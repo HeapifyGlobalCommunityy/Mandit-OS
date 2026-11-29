@@ -18,7 +18,7 @@ Legend: **Done**, **Partial**, **Not started**.
 | # | Responsibility | Status | Notes |
 |---|---|---|---|
 | R1 | MCP server and REST mirror | **Done** | `POST /mcp` (JSON responses, no SSE) and `POST /v1/gateway/tools/{tool}` |
-| R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | **Partial** | All checks run; identity and mandates are dev stand-ins until Team 1 lands; rate limit in memory |
+| R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | **Partial** | Signed identity requests verified; fixture mandates and in-memory rate limits remain |
 | R3 | Content fetching (merchant APIs, Playwright worker) | **Partial** | Merchant API client and guarded static fetch; no Playwright worker |
 | R4 | Content records: source, hash, timestamp, `UNTRUSTED` label | **Partial** | Done in memory; DB store over migration 0002 pending |
 | R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 8 of 10 signals. `SUSPICIOUS_SCRIPT`, `DRIP_PRICING` need Playwright |
