@@ -266,7 +266,7 @@ class MemoryUnitOfWork:
             self._db.challenges.update(self._undo)
 
 
-ISSUER = KyaIssuer(kid="mandit-kya-test", signing_key=Ed25519PrivateKey.generate())
+ISSUER = KyaIssuer(kid="mandit-kya-test", signer=Ed25519PrivateKey.generate())
 
 
 class Nonces:

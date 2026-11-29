@@ -133,7 +133,7 @@ def test_token_is_a_valid_key_bound_kya_jwt(registry):
     now = int(registry.clock.now.timestamp())
     claims = verify_kya_jwt(
         issued.access_token,
-        issuer_keys={ISSUER.kid: ISSUER.signing_key.public_key()},
+        issuer_keys={ISSUER.kid: ISSUER.signer.public_key()},
         expected_thumbprint=key.thumbprint,
     )
     assert claims["sub"] == agent.agent_id
@@ -153,7 +153,7 @@ def test_token_is_recorded_with_its_event_and_consumes_the_challenge(registry):
 
     jti = verify_kya_jwt(
         issued.access_token,
-        issuer_keys={ISSUER.kid: ISSUER.signing_key.public_key()},
+        issuer_keys={ISSUER.kid: ISSUER.signer.public_key()},
         expected_thumbprint=key.thumbprint,
     )["jti"]
     credential = registry.db.credentials[jti]
@@ -341,9 +341,7 @@ def test_issuer_loads_from_the_environment():
     seed, key = _seed()
     issuer = KyaIssuer.from_env({"MANDIT_KYA_SIGNING_KEY": seed, "MANDIT_KYA_KEY_ID": "kya-1"})
     assert issuer.kid == "kya-1"
-    assert issuer.signing_key.public_key().public_bytes_raw() == (
-        key.public_key().public_bytes_raw()
-    )
+    assert issuer.signer.public_key().public_bytes_raw() == (key.public_key().public_bytes_raw())
     assert seed not in repr(issuer)
     assert KyaIssuer.from_env({"MANDIT_KYA_SIGNING_KEY": seed}).kid == "mandit-kya-2026-11"
 
@@ -372,7 +370,7 @@ def test_issuer_refuses_a_missing_or_malformed_key(environ):
 
 def _issue(**kwargs):
     return issue_kya_jwt(
-        ISSUER.signing_key,
+        ISSUER.signer,
         kid=ISSUER.kid,
         agent_id="agt_A",
         operator_id="op_A",

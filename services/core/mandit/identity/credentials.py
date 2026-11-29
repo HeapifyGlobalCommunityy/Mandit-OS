@@ -69,7 +69,7 @@ class KyaIssuer:
     """Mandit's KYA signing key and the `kid` that verifiers look it up by."""
 
     kid: str
-    signing_key: Ed25519PrivateKey = dataclasses.field(repr=False)
+    signer: Ed25519PrivateKey = dataclasses.field(repr=False)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> "KyaIssuer":
@@ -89,7 +89,7 @@ class KyaIssuer:
             seed = b""
         if len(seed) != 32 or base64url(seed) != encoded:
             raise RuntimeError(f"{SIGNING_KEY_ENV} must be the base64url of a 32-byte seed")
-        return cls(kid=kid, signing_key=Ed25519PrivateKey.from_private_bytes(seed))
+        return cls(kid=kid, signer=Ed25519PrivateKey.from_private_bytes(seed))
 
 
 def challenge_invalid() -> IdentityError:
@@ -160,7 +160,7 @@ class CredentialService:
             )
             # Identity and scopes come from the registry rows, never from the request.
             token = issue_kya_jwt(
-                self._issuer.signing_key,
+                self._issuer.signer,
                 kid=self._issuer.kid,
                 agent_id=agent.agent_id,
                 operator_id=agent.operator_id,
