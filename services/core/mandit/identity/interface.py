@@ -1,6 +1,9 @@
 from typing import Protocol
 
-from .schemas import AgentContext
+from .request_auth import RequestAuthenticator as RequestAuthenticator
+from .request_store import build_authenticator as build_authenticator
+from .schemas import AgentContext as AgentContext
+from .schemas import IdentityError as IdentityError
 
 
 class IdentityService[RequestT, AgentT](Protocol):

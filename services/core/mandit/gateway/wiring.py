@@ -12,7 +12,6 @@ from mandit.safety.service import build_safety_service
 from .adapters import (
     CommonEventSink,
     FixtureAddressBook,
-    FixtureAgentVerifier,
     FixtureMandates,
     GuardedPageFetcher,
     HttpMerchantClient,
@@ -22,6 +21,7 @@ from .adapters import (
     Unavailable,
     load_fixtures,
 )
+from .identity_adapter import GatewayIdentityVerifier
 from .service import ABLATION_PROFILES, Gateway
 
 PROFILES = ("local", "test", "demo", "cloud")
@@ -46,16 +46,20 @@ def fetch_policy(profile: str) -> EgressPolicy:
 @lru_cache(maxsize=4)
 def build_gateway(profile: str) -> Gateway:
     if profile == "cloud":
-        raise RuntimeError(
-            "gateway has no request verification, mandate store or persistent tool-call log yet"
-        )
+        raise RuntimeError("gateway has no mandate store or persistent tool-call log yet")
     fx = load_fixtures()
+    demo_agent = os.environ.get("MANDIT_DEMO_AGENT_ID")
+    mandates = [
+        {**row, "agent_id": demo_agent} if row["mandate_id"] == "man_demo_laptop60k" else row
+        for row in fx["mandates"]
+        if row["mandate_id"] != "man_demo_laptop60k" or demo_agent
+    ]
     events = CommonEventSink()
     extra = frozenset(fx["demo_fetch_domains"]) if profile in ABLATION_PROFILES else frozenset()
     return Gateway(
         profile=profile,
-        verifier=FixtureAgentVerifier(os.environ.get("MANDIT_DEV_AGENT_TOKEN"), fx["dev_agent"]),
-        mandates=FixtureMandates(fx["mandates"]),
+        verifier=GatewayIdentityVerifier(),
+        mandates=FixtureMandates(mandates),
         transactions=InMemoryTransactions(events),
         directory=build_merchant_directory(),
         merchants=HttpMerchantClient(),

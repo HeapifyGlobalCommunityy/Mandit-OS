@@ -21,7 +21,7 @@ from ulid import ULID
 
 from mandit.common.hashing import digest
 from mandit.grounding.interface import Merchant
-from mandit.identity.schemas import AgentContext
+from mandit.identity.interface import AgentContext
 from mandit.safety.interface import (
     TRUST_LABEL,
     UNTRUSTED_NOTICE,

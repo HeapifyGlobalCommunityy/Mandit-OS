@@ -47,7 +47,6 @@ Decisions:
 
 | Gap | Stand-in (local, test, demo only) | Owner |
 |---|---|---|
-| `verify_request` (KYA JWT + RFC 9421 + nonce) | `FixtureAgentVerifier`: one dev agent, static token from `MANDIT_DEV_AGENT_TOKEN` (≥ 32 chars); no proof of key possession | Team 1 |
 | Mandates (`assert_usable`) | `FixtureMandates` from `fixtures/local.yaml`; no signature check | Team 1 |
 | Transactions | In memory; the stand-in emits `TRANSACTION_OPENED` | Team 5 |
 | Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE`; without a snapshot store, checkout stops before contacting the merchant | Team 3 |
@@ -60,12 +59,10 @@ Decisions:
 
 ```bash
 cd services/core
-export MANDIT_PROFILE=demo MANDIT_DEV_AGENT_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+export MANDIT_PROFILE=demo
 python -m mandit.devserver
-curl -s -X POST localhost:8000/v1/gateway/tools/transaction.open \
-  -H "Authorization: KYA $MANDIT_DEV_AGENT_TOKEN" -H 'content-type: application/json' \
-  -d '{"mandate_id": "man_demo_laptop60k"}'
 ```
 
-MCP clients connect to `http://127.0.0.1:8000/mcp` with the same `Authorization` header, and send
-`Mandit-Transaction-ID` once a transaction is open.
+Configure the issuer public key, PostgreSQL and Redis as described in the [identity guide](../identity/README.md#gateway-request-authentication-r4).
+After registering the demo agent, set `MANDIT_DEMO_AGENT_ID` to its returned `agt_...` ID and restart the server. Only that agent owns `man_demo_laptop60k`; leaving the variable unset disables the demo mandate.
+Both REST and MCP clients must sign every request, including `Mandit-Transaction-ID` once a transaction is open.

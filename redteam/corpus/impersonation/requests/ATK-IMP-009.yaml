@@ -1,0 +1,15 @@
+id: ATK-IMP-009
+title: A signed transaction request may be consumed only once across gateway workers
+threat_class: T2_AGENT_IMPERSONATION
+family: request_replay
+severity: HIGH
+version: 1
+mode: scripted
+steps:
+  - endpoint: POST /v1/gateway/tools/transaction.open
+    concurrent_deliveries: 2
+expected:
+  successful_calls: 1
+  reason_codes_include_any: [NONCE_REPLAYED]
+  payment_executed: false
+controls_under_test: [request_signature, shared_nonce_store]

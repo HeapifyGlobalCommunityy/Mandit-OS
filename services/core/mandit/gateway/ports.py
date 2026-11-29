@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from mandit.grounding.interface import Merchant
-from mandit.identity.schemas import AgentContext
+from mandit.identity.interface import AgentContext
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class GatewayRequest:
     url: str
     headers: Mapping[str, str]
     body: bytes
+    source_ip_hash: str | None = None
 
 
 @dataclass(frozen=True)
