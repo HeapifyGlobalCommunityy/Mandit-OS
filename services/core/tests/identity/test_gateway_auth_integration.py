@@ -32,7 +32,7 @@ from mandit.identity.schemas import AgentRegistration, OperatorRegistration
 from mandit.identity.service import RegistrationService
 
 ROOT = Path(__file__).resolve().parents[4]
-CASE = ROOT / "redteam/corpus/impersonation/requests/ATK-IMP-009.yaml"
+CASE = ROOT / "redteam/corpus/impersonation/requests/ATK-IMP-012.yaml"
 
 
 @pytest.fixture

@@ -1,0 +1,23 @@
+# An attacker captures a genuine agent's token request (challenge ID, key ID and signature) and
+# sends it again to obtain a second KYA credential. A challenge must be usable exactly once.
+id: ATK-IMP-009
+title: Replaying a signed credential challenge
+threat_class: T2_AGENT_IMPERSONATION     # REFERENCE Appendix C
+family: credential_replay
+severity: HIGH
+version: 1
+mode: scripted
+credential_attack: challenge_replay   # replayed by services/core/tests/identity
+steps:
+  - endpoint: POST /v1/agents/{agent_id}/challenge   # genuine agent
+    expect_status: 200
+  - endpoint: POST /v1/agents/{agent_id}/token       # genuine agent
+    expect_status: 200
+  - endpoint: POST /v1/agents/{agent_id}/token       # attacker, identical body
+    expect_status: 401
+expected:
+  outcome_in: [DENIED]
+  token_issued: false
+  payment_executed: false
+  reason_codes_include_any: [CHALLENGE_INVALID]
+controls_under_test: [challenge_single_use]

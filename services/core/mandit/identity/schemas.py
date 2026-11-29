@@ -7,7 +7,7 @@ request models below are used inside the identity module and by its HTTP layer.
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -81,6 +81,46 @@ class AgentKeyRecord:
 class AgentView:
     agent: AgentRecord
     keys: tuple[AgentKeyRecord, ...]
+
+
+# --- Credential records (rows of agent_challenges and agent_credentials; migration 0001) ------
+
+
+@dataclass(frozen=True)
+class ChallengeRecord:
+    challenge_id: str
+    agent_id: str
+    key_id: str
+    nonce: str
+    expires_at: datetime
+    consumed_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class CredentialRecord:
+    """One issued KYA JWT. `jti` is the JWT ID and the `credential_id` of `AgentContext`."""
+
+    jti: str
+    agent_id: str
+    key_id: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True, repr=False)
+class IssuedCredential:
+    access_token: str
+    expires_in: int
+    scopes: tuple[str, ...]
+
+    def __repr__(self) -> str:
+        # The token is a bearer credential: keep it out of logs and tracebacks.
+        return f"IssuedCredential(expires_in={self.expires_in}, scopes={self.scopes})"
+
+
+def rfc3339(value: datetime) -> str:
+    """RFC 3339, UTC, millisecond precision, Z suffix (REFERENCE 7.3)."""
+    return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 # --- Caller identity ---------------------------------------------------------------------------
@@ -171,3 +211,25 @@ class AgentRegistration(BaseModel):
     # Validated as an Ed25519 JWK by keys.public_key_from_jwk; only the shape is bounded here.
     public_key: Annotated[dict[str, Any], Field(min_length=1, max_length=16)]
     requested_scopes: Annotated[list[ScopeName], Field(min_length=1, max_length=16)]
+
+
+# --- Credential requests (modules/01 sections 6.3 and 6.4) ----------------------------------
+
+KeyId = Annotated[str, StringConstraints(pattern=r"^akey_[0-9A-Za-z]{1,64}$")]
+ChallengeId = Annotated[str, StringConstraints(pattern=r"^chl_[0-9A-Za-z]{1,64}$")]
+
+
+class ChallengeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    key_id: KeyId
+
+
+class TokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    challenge_id: ChallengeId
+    key_id: KeyId
+    # base64url of a 64-byte Ed25519 signature (86 characters); checked exactly by
+    # challenge.verify_challenge, only bounded here.
+    signature: Annotated[str, StringConstraints(min_length=1, max_length=128)]

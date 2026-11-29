@@ -1204,7 +1204,8 @@ Status values: `Planned`, `Implemented`, `Tested` (corpus passing in CI), `Phase
 | 2026-11-26 | Added T19 (scanner SSRF) and two residual risks found in the Team 2 safety-scanning review | Team 2 |
 | 2026-11-27 | T2: operator verification gate and one-key-one-agent uniqueness at agent registration, with corpus cases `impersonation/ATK-IMP-007` and `008`. T2 status stays Planned. | Team 1 |
 | 2026-11-29 | T4: tool gateway implemented (fixed tool set, scopes, strict schemas, mandate egress allowlist, guarded `web.fetch`), with corpus case `tool-misuse/ATK-TOOL-202`. Request verification is still a dev stand-in, so T2 stays Planned. | Team 2 |
-| 2026-11-29 | T2: R4 replaces the gateway dev token with key-bound signed requests, registry status checks and shared Redis replay protection. `impersonation/requests/ATK-IMP-009` checks concurrent delivery across workers. R5 revocation management is separate. | Team 1 |
+| 2026-11-29 | T2: challenge-response credential issuance with single-use challenges, proof of possession of the registered key, and a status re-check at exchange time, with corpus cases `impersonation/ATK-IMP-009` to `011`. RFC 9421 request signatures and revocation remain Planned, so T2 status stays Planned. | Team 1 |
+| 2026-11-29 | T2: R4 replaces the gateway dev token with key-bound signed requests, registry status checks and shared Redis replay protection. `impersonation/requests/ATK-IMP-012` checks concurrent delivery across workers. R5 revocation management is separate. | Team 1 |
 
 ---
 

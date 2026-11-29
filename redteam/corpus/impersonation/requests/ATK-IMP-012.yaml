@@ -1,4 +1,4 @@
-id: ATK-IMP-009
+id: ATK-IMP-012
 title: A signed transaction request may be consumed only once across gateway workers
 threat_class: T2_AGENT_IMPERSONATION
 family: request_replay

@@ -30,12 +30,22 @@ def issue_kya_jwt(
     key_thumbprint: str,
     scopes: Collection[str],
     issuer: str = ISSUER,
+    now: int | None = None,
+    jti: str | None = None,
 ) -> str:
-    """Pass registry-derived identity and granted scopes, never client-requested grants."""
+    """Pass registry-derived identity and granted scopes, never client-requested grants.
+
+    `now` (Unix seconds) and `jti` default to the current time and a fresh `kya_` ID. A caller
+    that records the credential passes both, so the stored row matches the signed claims.
+    """
     if not all(
         isinstance(field, str) and field.strip() for field in (kid, agent_id, operator_id, issuer)
     ):
         raise IdentityError("VALIDATION_ERROR", "Missing issuer or identity")
+    if now is not None and (type(now) is not int or now < 0):
+        raise IdentityError("VALIDATION_ERROR", "Invalid issue time")
+    if jti is not None and not (isinstance(jti, str) and re.fullmatch(r"kya_[0-9A-Za-z]+", jti)):
+        raise IdentityError("VALIDATION_ERROR", "Invalid credential ID")
     if isinstance(scopes, str) or not all(
         isinstance(s, str) and SCOPE.fullmatch(s) for s in scopes
     ):
@@ -44,7 +54,8 @@ def issue_kya_jwt(
         decode_fixed(key_thumbprint, 32)
     except ValueError as exc:
         raise IdentityError("VALIDATION_ERROR", "Invalid agent thumbprint") from exc
-    now = int(time.time())
+    if now is None:
+        now = int(time.time())
     claims = {
         "iss": issuer,
         "sub": agent_id,
@@ -55,7 +66,7 @@ def issue_kya_jwt(
         "iat": now,
         "nbf": now,
         "exp": now + TTL,
-        "jti": new_id("kya"),
+        "jti": jti or new_id("kya"),
     }
     token = jwt.encode(
         claims, signing_key, algorithm="EdDSA", headers={"typ": "kya+jwt", "kid": kid}

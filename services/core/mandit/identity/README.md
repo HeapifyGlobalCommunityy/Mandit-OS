@@ -74,18 +74,45 @@ app.dependency_overrides[api.get_principal] = console_or_service_principal
 
 `event_sink_factory(session)` returns an `EventSink` that writes through that session; once Team 5 publishes `common.events.emit`, it is a thin adapter over it.
 
+## Credential issuance (R3)
+
+| Layer | File | Role |
+|---|---|---|
+| HTTP | `api.py` | PUBLIC `POST /v1/agents/{id}/challenge` and `/token`; `Cache-Control: no-store` |
+| Rules | `credentials.py` | `CredentialService`; `KyaIssuer` (the Mandit signing key from configuration) |
+| Storage | `repository.py`, `models.py` | `agent_challenges` and `agent_credentials` of migration 0001, in the same `UnitOfWork` |
+
+Design decisions:
+
+- **Consume first, then check.** `consume_challenge` is one conditional `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now`, so of any number of concurrent requests exactly one gets the challenge. After that, every outcome commits the consumption, so a wrong signature uses up the challenge (one attempt each).
+- **Not an oracle.** Every challenge failure is the same `CHALLENGE_INVALID` with the same message. The signature is checked before agent, operator and key status, so a caller without the key learns nothing about them.
+- **Status is checked twice.** At challenge time (to avoid storing challenges for unusable keys) and again at token time under `FOR SHARE`, because a revocation can land in between (ATK-IMP-011).
+- **Bounded public endpoint.** At most 5 open challenges per key; the key row is locked `FOR UPDATE` while counting, so a burst cannot exceed it. Per-client rate limiting remains the gateway's job.
+- **Known limitation of the cap.** Agent and key IDs are not secret (the agent ID is the JWT `sub`), so anyone can hold a key's 5 slots and keep its runtime from getting a challenge, for 60 seconds at a time. The cap trades that availability risk for a bounded table; per-client limiting at the gateway is what closes it.
+- **Registry-derived claims.** `sub`, `op`, `scope` and `cnf.jkt` come from the stored rows. The stored credential's `jti`, `issued_at` and `expires_at` equal the signed claims.
+- **No generated issuer key.** `KyaIssuer.from_env()` reads `MANDIT_KYA_SIGNING_KEY` (base64url 32-byte seed) and `MANDIT_KYA_KEY_ID`, and raises if the key is missing or malformed. A key that changed on every start would invalidate earlier credentials. The token never appears in events, logs or `repr`.
+
+Generate a local key with:
+
+```bash
+python -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b'=').decode())"
+```
+
+Expired challenges are not deleted yet; a cleanup job belongs with the worker (REFERENCE 3.3).
+
 ## Status
 
 | Piece | Status |
 |---|---|
 | Ed25519 JWK validation and RFC 7638 thumbprint (`keys.py`) | Implemented |
-| Challenge message and signature check (`challenge.py`) | Implemented; storage, expiry and single use are **Planned** |
+| Challenge message and signature check (`challenge.py`) | Implemented |
 | KYA JWT issue and verify (`kya_jwt.py`) | Implemented |
 | `AgentContext`, `IdentityError`, `IdentityService` (`schemas.py`, `interface.py`) | Published; no `IdentityService` implementation yet |
 | Operator registration, manual verification and read (`POST /v1/operators`, `GET /v1/operators/{id}`, `POST /v1/operators/{id}/verify`) | Implemented; needs console auth and `common.events` to be wired |
 | Agent registration and read (`POST /v1/agents/register`, `GET /v1/agents/{id}`) | Implemented; same wiring dependency |
+| Challenge and token endpoints (`POST /v1/agents/{id}/challenge`, `POST /v1/agents/{id}/token`), challenge storage, expiry and single use | Implemented; needs `common.events` and the issuer key to be wired |
 | RFC 9421 `verify_request`; Redis nonce store | Implemented for the gateway (R4) |
-| Challenge and token endpoints; key rotation; revocation; directory | Separate branches |
+| Key rotation; revocation; directory; issuer JWKS | **Planned** (later branches) |
 
 ## Tests
 
@@ -103,5 +130,5 @@ TEST_DATABASE_URL=postgresql+psycopg://postgres:mandit@localhost:5432/mandit_tes
 ```
 
 `test_redteam_impersonation.py` replays the T2 corpus cases in `redteam/corpus/impersonation/`
-(`ATK-IMP-001` to `ATK-IMP-008`) against this code. Their gateway-level steps run once the
+(`ATK-IMP-001` to `ATK-IMP-011`) against this code. Their gateway-level steps run once the
 gateway and the red-team harness exist.

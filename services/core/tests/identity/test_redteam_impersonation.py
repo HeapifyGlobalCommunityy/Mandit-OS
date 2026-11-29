@@ -21,13 +21,22 @@ from identity_support import (
     MemoryDatabase,
     MemoryUnitOfWork,
     agent_request,
+    make_registry,
     operator_admin,
     run,
+    sign_challenge,
 )
 
 from mandit.identity.keys import base64url, jwk_thumbprint, public_key_from_jwk
 from mandit.identity.kya_jwt import issue_kya_jwt, verify_kya_jwt
-from mandit.identity.schemas import AgentRegistration, IdentityError, OperatorRegistration
+from mandit.identity.schemas import (
+    AgentRegistration,
+    ChallengeRecord,
+    ChallengeRequest,
+    IdentityError,
+    OperatorRegistration,
+    TokenRequest,
+)
 from mandit.identity.service import RegistrationService
 
 CORPUS = Path(__file__).resolve().parents[4] / "redteam" / "corpus" / "impersonation"
@@ -157,6 +166,40 @@ def duplicate_key_registration() -> None:
     run(attack())
 
 
+def _exchange(registry, challenge: ChallengeRecord, signature: str) -> None:
+    request = TokenRequest(
+        challenge_id=challenge.challenge_id, key_id=challenge.key_id, signature=signature
+    )
+    run(registry.credentials.issue_token(challenge.agent_id, request))
+
+
+def _victim_challenge(registry) -> tuple[ChallengeRecord, Ed25519PrivateKey]:
+    agent, key, signer = registry.agent(signer=VICTIM_KEY)
+    request = ChallengeRequest(key_id=key.key_id)
+    return run(registry.credentials.create_challenge(agent.agent_id, request)), signer
+
+
+def challenge_replay() -> None:
+    registry = make_registry()
+    challenge, signer = _victim_challenge(registry)
+    signature = sign_challenge(signer, challenge)
+    _exchange(registry, challenge, signature)  # the genuine exchange succeeds
+    _exchange(registry, challenge, signature)  # the captured request, sent again
+
+
+def challenge_signed_by_wrong_key() -> None:
+    registry = make_registry()
+    challenge, _ = _victim_challenge(registry)
+    _exchange(registry, challenge, sign_challenge(ATTACKER_KEY, challenge))
+
+
+def token_after_revocation() -> None:
+    registry = make_registry()
+    challenge, signer = _victim_challenge(registry)
+    registry.set_agent(challenge.agent_id, status="REVOKED")  # R5 revocation, simulated
+    _exchange(registry, challenge, sign_challenge(signer, challenge))
+
+
 ATTACKS: dict[str, Callable[[], None]] = {
     fn.__name__: fn
     for fn in (
@@ -168,6 +211,9 @@ ATTACKS: dict[str, Callable[[], None]] = {
         small_order_public_key,
         unverified_operator_registration,
         duplicate_key_registration,
+        challenge_replay,
+        challenge_signed_by_wrong_key,
+        token_after_revocation,
     )
 }
 
@@ -192,6 +238,13 @@ def test_every_attack_has_a_corpus_case():
 def test_genuine_credential_still_verifies():
     """Control: the defences must not block the legitimate victim."""
     _verify_as_victim(_genuine_victim_token())
+
+
+def test_genuine_challenge_exchange_still_succeeds():
+    """Control for ATK-IMP-009 to 011: an unrevoked agent with its own key gets a credential."""
+    registry = make_registry()
+    challenge, signer = _victim_challenge(registry)
+    _exchange(registry, challenge, sign_challenge(signer, challenge))
 
 
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.stem)

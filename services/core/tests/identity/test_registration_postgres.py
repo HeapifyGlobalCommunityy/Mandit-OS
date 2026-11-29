@@ -17,7 +17,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from identity_support import ADMIN, agent_request, operator_admin, operator_request, public_jwk, run
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from identity_support import (
+    ADMIN,
+    ISSUER,
+    agent_request,
+    operator_admin,
+    operator_request,
+    public_jwk,
+    run,
+    sign_challenge,
+)
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
@@ -28,14 +38,17 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+from mandit.identity.credentials import CredentialService
 from mandit.identity.events import Actor
 from mandit.identity.keys import jwk_thumbprint
 from mandit.identity.models import IdentityBase
 from mandit.identity.repository import SqlRegistrationStore, SqlUnitOfWork
 from mandit.identity.schemas import (
     AgentRegistration,
+    ChallengeRequest,
     IdentityError,
     OperatorRegistration,
+    TokenRequest,
 )
 from mandit.identity.service import RegistrationService
 
@@ -78,7 +91,7 @@ class TableSink:
     ) -> str:
         await self._session.execute(
             text("INSERT INTO test_identity_events (event_type, operator_id) VALUES (:t, :o)"),
-            {"t": event_type, "o": refs["operator_id"]},
+            {"t": event_type, "o": refs.get("operator_id")},
         )
         return "evt_test"
 
@@ -245,5 +258,140 @@ def test_other_integrity_errors_are_not_reported_as_conflicts():
             async with async_sessionmaker(engine)() as session:
                 with pytest.raises(IntegrityError):  # a foreign key, not a duplicate key
                     await SqlRegistrationStore(session).add_agent(orphan, key)
+
+    run(scenario())
+
+
+# --- Credential issuance (R3) ---------------------------------------------------------------
+
+
+def _credentials(engine: AsyncEngine) -> CredentialService:
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    return CredentialService(lambda: SqlUnitOfWork(sessions, TableSink), ISSUER)
+
+
+async def _registered_agent(service: RegistrationService) -> tuple[str, str, Ed25519PrivateKey]:
+    signer = Ed25519PrivateKey.generate()
+    operator_id = await _verified_operator(service)
+    view = await service.register_agent(ADMIN, _agent(operator_id, public_key=public_jwk(signer)))
+    return view.agent.agent_id, view.keys[0].key_id, signer
+
+
+async def _count(engine: AsyncEngine, query: str) -> int:
+    async with engine.connect() as conn:
+        return int((await conn.execute(text(query))).scalar_one())
+
+
+def test_credential_round_trip():
+    async def scenario() -> None:
+        async with _database() as engine:
+            agent_id, key_id, signer = await _registered_agent(_service(engine))
+            credentials = _credentials(engine)
+            challenge = await credentials.create_challenge(
+                agent_id, ChallengeRequest(key_id=key_id)
+            )
+            request = TokenRequest(
+                challenge_id=challenge.challenge_id,
+                key_id=key_id,
+                signature=sign_challenge(signer, challenge),
+            )
+            issued = await credentials.issue_token(agent_id, request)
+            assert issued.expires_in == 900
+            assert await _count(engine, "SELECT count(*) FROM agent_credentials") == 1
+            assert (
+                await _count(
+                    engine, "SELECT count(*) FROM agent_challenges WHERE consumed_at IS NOT NULL"
+                )
+                == 1
+            )
+            assert (await _events(engine))[-1] == "AGENT_CREDENTIAL_ISSUED"
+            with pytest.raises(IdentityError) as err:
+                await credentials.issue_token(agent_id, request)
+            assert err.value.code == "CHALLENGE_INVALID"
+
+    run(scenario())
+
+
+def test_concurrent_token_requests_consume_a_challenge_once():
+    async def scenario() -> None:
+        async with _database() as engine:
+            agent_id, key_id, signer = await _registered_agent(_service(engine))
+            credentials = _credentials(engine)
+            challenge = await credentials.create_challenge(
+                agent_id, ChallengeRequest(key_id=key_id)
+            )
+            request = TokenRequest(
+                challenge_id=challenge.challenge_id,
+                key_id=key_id,
+                signature=sign_challenge(signer, challenge),
+            )
+            results = await asyncio.gather(
+                *(credentials.issue_token(agent_id, request) for _ in range(10)),
+                return_exceptions=True,
+            )
+            errors = [r for r in results if isinstance(r, BaseException)]
+            assert len(results) - len(errors) == 1
+            assert all(
+                isinstance(e, IdentityError) and e.code == "CHALLENGE_INVALID" for e in errors
+            )
+            assert await _count(engine, "SELECT count(*) FROM agent_credentials") == 1
+            assert (await _events(engine)).count("AGENT_CREDENTIAL_ISSUED") == 1
+
+    run(scenario())
+
+
+def test_concurrent_challenges_respect_the_cap(monkeypatch):
+    # Widen the gap between counting and inserting, so that without the FOR UPDATE on the key
+    # every request would count 0 open challenges and insert one. With the lock they queue.
+    count = SqlRegistrationStore.count_open_challenges
+
+    async def slow_count(self: SqlRegistrationStore, *args: Any) -> int:
+        result = await count(self, *args)
+        await asyncio.sleep(0.05)
+        return result
+
+    monkeypatch.setattr(SqlRegistrationStore, "count_open_challenges", slow_count)
+
+    async def scenario() -> None:
+        async with _database() as engine:
+            agent_id, key_id, _ = await _registered_agent(_service(engine))
+            credentials = _credentials(engine)
+            results = await asyncio.gather(
+                *(
+                    credentials.create_challenge(agent_id, ChallengeRequest(key_id=key_id))
+                    for _ in range(12)
+                ),
+                return_exceptions=True,
+            )
+            errors = [r for r in results if isinstance(r, BaseException)]
+            assert len(results) - len(errors) == 5
+            assert all(isinstance(e, IdentityError) and e.code == "RATE_LIMITED" for e in errors)
+            assert await _count(engine, "SELECT count(*) FROM agent_challenges") == 5
+
+    run(scenario())
+
+
+def test_wrong_signature_consumption_is_committed():
+    async def scenario() -> None:
+        async with _database() as engine:
+            agent_id, key_id, _ = await _registered_agent(_service(engine))
+            credentials = _credentials(engine)
+            challenge = await credentials.create_challenge(
+                agent_id, ChallengeRequest(key_id=key_id)
+            )
+            request = TokenRequest(
+                challenge_id=challenge.challenge_id,
+                key_id=key_id,
+                signature=sign_challenge(Ed25519PrivateKey.generate(), challenge),
+            )
+            with pytest.raises(IdentityError):
+                await credentials.issue_token(agent_id, request)
+            assert (
+                await _count(
+                    engine, "SELECT count(*) FROM agent_challenges WHERE consumed_at IS NOT NULL"
+                )
+                == 1
+            )
+            assert await _count(engine, "SELECT count(*) FROM agent_credentials") == 0
 
     run(scenario())
