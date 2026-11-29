@@ -10,6 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from .injection.firewall import UnsupportedContent as UnsupportedContent
+from .site_scan.domains import InvalidScanTarget as InvalidScanTarget
+
+# The scanner's outbound connection guard, shared with the gateway page fetcher.
+from .site_scan.netguard import EgressPolicy as EgressPolicy
+from .site_scan.netguard import EgressRefused as EgressRefused
+from .site_scan.netguard import resolve_checked as resolve_checked
+
 SourceType = Literal["MERCHANT_API", "WEB_PAGE", "SEARCH_RESULT", "TOOL_RESPONSE"]
 Classification = Literal["PRODUCT_PAGE", "CHECKOUT", "POLICY", "REVIEW", "SEARCH_RESULT", "OTHER"]
 RiskLevel = Literal["LOW", "MEDIUM", "HIGH"]
@@ -139,8 +147,41 @@ class ContentReport:
         }
 
 
+def parse_ablation_header(header: str) -> tuple[frozenset[str], frozenset[str]]:
+    """Split ``X-Mandit-Ablation`` into (site signal codes, injection detector names) (section 8).
+
+    Accepts both vocabularies (``hidden_text=off,domain_new=off``). Only ``off`` is accepted.
+    Callers must refuse the header outside the test and demo profiles.
+    """
+    from .injection import DETECTORS
+    from .site_scan.config import SIGNAL_CODES
+
+    site, detectors = set(), set()
+    for part in filter(None, (p.strip() for p in header.split(","))):
+        name, _, value = part.partition("=")
+        key = name.strip().lower()
+        if value.strip().lower() != "off":
+            raise ValueError(f"invalid ablation entry {part!r}")
+        if key in DETECTORS:
+            detectors.add(key)
+        elif key.upper() in SIGNAL_CODES:
+            site.add(key.upper())
+        else:
+            raise ValueError(f"invalid ablation entry {part!r}")
+    return frozenset(site), frozenset(detectors)
+
+
 class SafetyService(Protocol):
-    async def inspect(self, req: InspectRequest) -> ContentReport: ...
+    async def inspect(
+        self,
+        req: InspectRequest,
+        *,
+        disabled_site: frozenset[str] = frozenset(),
+        disabled_detectors: frozenset[str] = frozenset(),
+    ) -> ContentReport:
+        """Raises ``InvalidScanTarget`` (bad URL), ``UnsupportedContent`` (MIME type or parse),
+        or ``ValueError`` (``raw`` over the size limit)."""
+        ...
 
     async def get_content(self, content_id: str) -> ContentRecord: ...
 

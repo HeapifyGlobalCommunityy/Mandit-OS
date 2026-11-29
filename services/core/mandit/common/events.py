@@ -23,7 +23,8 @@ class EventOutboxModel(Base):
 class EventEmitter:
     """Event emitter managing transactional event emission."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, durable_only: bool = False) -> None:
+        self._durable_only = durable_only
         self.emitted_events: list[dict[str, Any]] = []
 
     async def emit(
@@ -49,10 +50,14 @@ class EventEmitter:
             "payload": payload,
             "created_at": now,
         }
-        self.emitted_events.append(event_record)
+        if self._durable_only:
+            if session is None:
+                raise ValueError("A durable event requires an outbox session")
+        else:
+            self.emitted_events.append(event_record)
 
         # Transactional outbox persistence per Team 5 contract (docs/modules/05 §5.3)
-        if session is not None and hasattr(session, "add"):
+        if self._durable_only or (session is not None and hasattr(session, "add")):
             try:
                 draft = {
                     **event_record,
@@ -68,6 +73,8 @@ class EventEmitter:
                     if hasattr(fl, "__await__"):
                         await fl
             except Exception:
+                if self._durable_only:
+                    raise
                 # Tolerant fallback if event_outbox table is not present in in-memory test databases
                 pass
 

@@ -84,6 +84,16 @@ def verify_kya_jwt(
     issuer: str = ISSUER,
 ) -> dict[str, Any]:
     """expected_thumbprint belongs to the independently resolved agent signing key."""
+    claims = verified_issuer_claims(token, issuer_keys=issuer_keys, issuer=issuer)
+    if claims["cnf"]["jkt"] != expected_thumbprint:
+        raise IdentityError("KEY_NOT_BOUND", "Credential not bound to this agent key")
+    return claims
+
+
+def verified_issuer_claims(
+    token: str, *, issuer_keys: Mapping[str, Ed25519PublicKey], issuer: str = ISSUER
+) -> dict[str, Any]:
+    """Verify the issuer only. Request authentication still requires proof of possession."""
     try:
         if not isinstance(token, str) or len(token) > MAX_TOKEN_LENGTH:
             raise ValueError("Invalid compact token")
@@ -129,6 +139,4 @@ def verify_kya_jwt(
         RecursionError,
     ) as exc:
         raise IdentityError("KYA_TOKEN_INVALID", "Invalid KYA credential") from exc
-    if thumbprint != expected_thumbprint:
-        raise IdentityError("KEY_NOT_BOUND", "Credential not bound to this agent key")
     return claims

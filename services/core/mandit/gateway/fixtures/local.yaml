@@ -1,0 +1,32 @@
+# Synthetic stand-ins for the local, test and demo profiles (adapters.py). Never used in cloud.
+
+# The one agent FixtureAgentVerifier accepts, with the token in MANDIT_DEV_AGENT_TOKEN.
+dev_agent:
+  agent_id: agt_demo_shopper
+  operator_id: op_demo
+  key_id: akey_demo_shopper
+  key_thumbprint: demo-thumbprint-no-key
+  scopes: [transaction:open, merchant:read, web:fetch, checkout:create, purchase:propose,
+           purchase:read, purchase:execute]
+
+# Until the mandates module exists. Allowed domains are those of the merchants in the registry.
+mandates:
+  - mandate_id: man_demo_laptop60k
+    user_id: usr_demo_user
+    agent_id: agt_demo_shopper
+    status: ACTIVE
+    not_before: "2026-11-01T00:00:00Z"
+    expires_at: "2027-12-31T00:00:00Z"
+    constraints:
+      allowed_merchants: [mer_croma_demo, mer_reliance_demo]
+      allowed_domains: [croma.mock.mandit.local, reliancedigital.mock.mandit.local,
+                        rdpay.mock.mandit.local]
+
+# ship_to_ref handles per user; the agent only ever sees the handle.
+addresses:
+  usr_demo_user:
+    addr_home: { pincode: "400001" }
+
+# web.fetch may also reach these hosts in the test and demo profiles only (modules/02 section 5.1),
+# so attack pages can be fetched and scanned. They are not merchants and never pass checkout.
+demo_fetch_domains: [fastlaptopdeals.example.com]

@@ -35,6 +35,9 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 
 ```python
 # services/core/mandit/identity/interface.py
+def build_authenticator():
+    """Construct a request verifier for one worker using Identity-owned stores."""
+
 class IdentityService[RequestT, AgentT](Protocol):
     async def verify_request(self, request: RequestT) -> AgentContext:
         """Verify KYA JWT + RFC 9421 signature + nonce + timestamp + digest.

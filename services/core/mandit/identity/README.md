@@ -11,6 +11,30 @@ The identity module implements the KYA design in `docs/modules/01-identity-and-m
 
 The compact JWT may contain at most 16,384 ASCII characters, including the signature and separators. Issuance rejects larger credentials with `VALIDATION_ERROR`; verification rejects oversized input with `KYA_TOKEN_INVALID` before decoding it.
 
+## Gateway request authentication (R4)
+
+The gateway verifies every REST and MCP POST with `RequestAuthenticator`. Configure `DATABASE_URL`,
+`REDIS_URL`, `MANDIT_KYA_KEY_ID`, and `MANDIT_KYA_PUBLIC_KEY` (the issuer's raw 32-byte **public**
+key in unpadded base64url). The gateway needs no issuer private key. Apply the registry and event
+outbox migrations first. A missing dependency returns 503; there is no static-token fallback.
+
+Sign the exact method, absolute target URI (including query), `authorization` and `content-digest`.
+Cover `mandit-transaction-id` and `x-mandit-ablation` whenever present. Use a fresh 128-bit random
+nonce encoded as hex or unpadded base64url, `created` in Unix seconds, `alg="ed25519"`, and the
+registered agent `keyid`. The body digest covers the actual transmitted bytes. Configure proxies to
+preserve the external scheme, authority and encoded target; do not trust arbitrary forwarded headers.
+
+An active key and agent and a verified operator are read from PostgreSQL for every request. Effective
+scopes are the intersection of current grants and token scopes. Redis claims each signed nonce
+atomically for five minutes. Authentication denials write `AGENT_AUTH_FAILED` to the outbox without
+storing credentials, signatures, body bytes or nonces.
+
+With `TEST_DATABASE_URL` pointing to a disposable PostgreSQL database whose name contains `test`
+and `TEST_REDIS_URL` to a disposable Redis instance, run `pytest services/core/tests/identity/test_gateway_auth_integration.py`.
+The test runs migrations in a temporary schema, registers two agents, checks mandate ownership,
+and verifies that independent gateway instances accept only one concurrent delivery. Redis keys
+are scoped by unique registered key IDs and expire naturally.
+
 ## Registration (R1, R2)
 
 | Layer | File | Role |
@@ -87,7 +111,8 @@ Expired challenges are not deleted yet; a cleanup job belongs with the worker (R
 | Operator registration, manual verification and read (`POST /v1/operators`, `GET /v1/operators/{id}`, `POST /v1/operators/{id}/verify`) | Implemented; needs console auth and `common.events` to be wired |
 | Agent registration and read (`POST /v1/agents/register`, `GET /v1/agents/{id}`) | Implemented; same wiring dependency |
 | Challenge and token endpoints (`POST /v1/agents/{id}/challenge`, `POST /v1/agents/{id}/token`), challenge storage, expiry and single use | Implemented; needs `common.events` and the issuer key to be wired |
-| RFC 9421 `verify_request`; request nonce store; key rotation; revocation; directory; issuer JWKS | **Planned** (later branches) |
+| RFC 9421 `verify_request`; Redis nonce store | Implemented for the gateway (R4) |
+| Key rotation; revocation; directory; issuer JWKS | **Planned** (later branches) |
 
 ## Tests
 

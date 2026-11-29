@@ -530,7 +530,7 @@ Rule: **the database write that records a decision or state change and the ledge
 
 1. An operator registers an agent with an Ed25519 public key (JWK).
 2. The agent runtime (never the LLM) proves possession of the key through a challenge and receives a **KYA JWT**. The JWT is valid for at most 15 minutes and carries `cnf.jkt`, the thumbprint of the agent key.
-3. Every agent request is signed per RFC 9421 over `@method`, `@target-uri`, `content-digest`, `authorization` and `mandit-transaction-id`, with the signature parameters `created`, `nonce`, `keyid` and `alg`.
+3. Every agent request is signed per RFC 9421 over `@method`, `@target-uri`, `content-digest` and `authorization`, plus `mandit-transaction-id` and `x-mandit-ablation` whenever present. Required signature parameters are `created`, `nonce`, `keyid` and `alg`.
 4. The gateway verifies, in order: the JWT signature and the pinned `alg`; `exp` and `nbf`; `aud`; agent and operator status; the HTTP signature against the key whose thumbprint equals `cnf.jkt`; `created` within ±60 seconds; nonce unseen (Redis `SET NX EX 300`); `Content-Digest` against the body; and the tool scope.
 
 The full specification is in [01-identity-and-mandate.md §5](modules/01-identity-and-mandate.md#5-agent-authentication-protocol).
@@ -676,6 +676,8 @@ The Tool Gateway exposes **only** the following tools to agents. No generic HTTP
 | `purchase.status(proposal_id)` | `purchase:read` | Returns the proposal and decision status | T3, T4 |
 | `purchase.request_execution(proposal_id)` | `purchase:execute` | Executes an allowed proposal; returns the payment status | T4 |
 | `user.ask(question)` | `user:ask` | Sends a clarification request to the user through the console (Phase 2) | T4 |
+
+Phase 1 implementation status: [02-safety-scanning.md §5.5](modules/02-safety-scanning.md#55-implementation-status).
 
 Every tool response carries a uniform status shape:
 
@@ -1005,12 +1007,12 @@ Column legend: **HTTP** is the status when the code is returned as an HTTP error
 | `MANDATE_MALFORMED` | 400 | MANDATE | Schema or field-rule violation |
 | `MANDATE_SIGNATURE_INVALID` | 422 | MANDATE | Digest or signature verification failed |
 | `MANDATE_EXPIRED` | 410 / Decision | MANDATE | `now ≥ expires_at` |
-| `MANDATE_NOT_YET_VALID` | Decision | MANDATE | `now < not_before` |
+| `MANDATE_NOT_YET_VALID` | 422 / Decision | MANDATE | `now < not_before` |
 | `MANDATE_REVOKED` | 410 / Decision | MANDATE | Revoked by the user |
 | `MANDATE_SUPERSEDED` | 410 / Decision | MANDATE | A newer version exists |
 | `MANDATE_EXHAUSTED` | Decision | MANDATE | Cumulative cap or transaction count reached |
 | `MANDATE_REJECTED` | Decision | MANDATE | Mandate was rejected at creation and is not usable |
-| `AGENT_NOT_BOUND_TO_MANDATE` | Decision | MANDATE | Acting agent or key is not the one bound in the mandate |
+| `AGENT_NOT_BOUND_TO_MANDATE` | 403 / Decision | MANDATE | Acting agent or key is not the one bound in the mandate |
 | `MERCHANT_NOT_ALLOWED` | 403 / Decision | MANDATE | Merchant not in the allowlist |
 | `DOMAIN_NOT_ALLOWED` | Decision | MANDATE | Domain not in the allowlist |
 | `CATEGORY_NOT_ALLOWED` | Decision | MANDATE | Product category not allowed |
@@ -1050,7 +1052,7 @@ Site signals (`DOMAIN_NOT_IN_REGISTRY`, `DOMAIN_LOOKALIKE`, `DOMAIN_NEW`, `DOMAI
 |---|---|---|---|
 | `CHECKOUT_NOT_FOUND` | 404 | VERIFICATION | Checkout not stored or unknown to the merchant |
 | `CHECKOUT_EXPIRED` | 410 / Decision | VERIFICATION | Checkout past `expires_at` (HG-05) |
-| `CHECKOUT_SIGNATURE_INVALID` | Decision | VERIFICATION | Merchant signature invalid (HG-05) |
+| `CHECKOUT_SIGNATURE_INVALID` | 422 / Decision | VERIFICATION | Merchant signature invalid (HG-05) |
 | `MERCHANT_NOT_IN_REGISTRY` | 404 (registry lookup) / 422 / Decision | VERIFICATION | Merchant not registered (HG-04) |
 | `MERCHANT_SUSPENDED` | Decision | VERIFICATION | Merchant suspended (HG-04) |
 | `PAYEE_MISMATCH` | Decision | VERIFICATION | Checkout payee ≠ registry payee (HG-04) |
@@ -1160,7 +1162,7 @@ The six threat classes come from the brief (Section 2). Classes T7 to T13 extend
 | T1 | Indirect prompt injection | Money fields only from the signed checkout (INV-06); mandate match; egress allowlist | Injection firewall; untrusted wrapping | T2, T3, T4 | `injection/*` | Planned |
 | T2 | Agent impersonation | KYA JWT + RFC 9421 proof of possession; nonce; revocation | Auth-failure monitoring | T1 | `impersonation/*` | Planned |
 | T3 | Payment credential theft | Agent never receives credentials (INV-09); handles instead of values; single-use bound tokens | PII-in-egress detection | T2, T4 | `credential/*` | Planned |
-| T4 | Tool misuse and privilege escalation | Fixed tool set; per-tool scopes; strict argument schemas; no generic tools | Tool-call logging | T2 | `tool-misuse/*` | Planned |
+| T4 | Tool misuse and privilege escalation | Fixed tool set; per-tool scopes; strict argument schemas; no generic tools; egress allowlist checked on every redirect | Tool-call logging | T2 | `tool-misuse/*` | Implemented |
 | T5 | Fraudulent merchant | Registry membership; payee binding; signed checkout; recompute | Site scanner, including domain age and reputation lookups | T3, T2 | `merchant/*` | Planned |
 | T6 | Hallucination | Agent claims verified against structured sources; deterministic calculator; abstention | Trust Score | T3 | `hallucination/*` | Planned |
 | T7 | Amount and currency manipulation | Minor-unit integers with explicit currency; agent-stated values never trusted | n/a | T3, T4 | `amount/*` | Planned |
@@ -1201,7 +1203,9 @@ Status values: `Planned`, `Implemented`, `Tested` (corpus passing in CI), `Phase
 | 2026-11-26 | T5: site scanner with registry, look-alike, domain-age and reputation signals added (detective control). Payee binding and signed checkout remain Planned, so T5 status stays Planned. Two residual risks added for external lookups. | Team 2 |
 | 2026-11-26 | Added T19 (scanner SSRF) and two residual risks found in the Team 2 safety-scanning review | Team 2 |
 | 2026-11-27 | T2: operator verification gate and one-key-one-agent uniqueness at agent registration, with corpus cases `impersonation/ATK-IMP-007` and `008`. T2 status stays Planned. | Team 1 |
+| 2026-11-29 | T4: tool gateway implemented (fixed tool set, scopes, strict schemas, mandate egress allowlist, guarded `web.fetch`), with corpus case `tool-misuse/ATK-TOOL-202`. Request verification is still a dev stand-in, so T2 stays Planned. | Team 2 |
 | 2026-11-29 | T2: challenge-response credential issuance with single-use challenges, proof of possession of the registered key, and a status re-check at exchange time, with corpus cases `impersonation/ATK-IMP-009` to `011`. RFC 9421 request signatures and revocation remain Planned, so T2 status stays Planned. | Team 1 |
+| 2026-11-29 | T2: R4 replaces the gateway dev token with key-bound signed requests, registry status checks and shared Redis replay protection. `impersonation/requests/ATK-IMP-012` checks concurrent delivery across workers. R5 revocation management is separate. | Team 1 |
 
 ---
 
