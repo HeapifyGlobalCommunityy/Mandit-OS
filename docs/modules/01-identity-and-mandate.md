@@ -352,6 +352,12 @@ Response `200`:
 
 A challenge expires after 60 seconds and can be used once.
 
+The nonce is 32 random bytes encoded as base64url (43 characters). The route is PUBLIC; the agent, its operator and the key must all be usable when the challenge is issued.
+
+Errors: `VALIDATION_ERROR` (400), `NOT_FOUND` (404, the agent does not exist or `key_id` is not one of its keys), `AGENT_REVOKED` (403), `OPERATOR_NOT_VERIFIED` (403), `KEY_NOT_ACTIVE` (403), `RATE_LIMITED` (429, the key already has 5 open challenges, that is unconsumed and unexpired).
+
+No ledger event: a challenge grants nothing until it is exchanged.
+
 ### 6.4 `POST /v1/agents/{agent_id}/token`
 
 Request:
@@ -375,9 +381,19 @@ Response `200`:
 }
 ```
 
-Errors: `CHALLENGE_INVALID` (401), `AGENT_REVOKED` (403), `KEY_NOT_ACTIVE` (403).
+Errors: `CHALLENGE_INVALID` (401), `AGENT_REVOKED` (403), `KEY_NOT_ACTIVE` (403), `OPERATOR_NOT_VERIFIED` (403), `VALIDATION_ERROR` (400).
 
 Event: `AGENT_CREDENTIAL_ISSUED`.
+
+Rules:
+
+1. **One attempt per challenge.** The challenge is consumed first, by one conditional update that matches the challenge ID, the agent ID in the path, the `key_id`, no earlier consumption, and `expires_at > now`. Every later outcome, including a wrong signature, keeps it consumed. A request whose agent or `key_id` does not match leaves the challenge unconsumed, so only a caller holding the right identifiers can spend it.
+2. **One error for every challenge failure.** An unknown, expired, used, mismatched or wrongly signed challenge, and a malformed agent ID, all return the same `CHALLENGE_INVALID` and message.
+3. **Signature before status.** The signature is verified against the registered key first. Only then are the agent (`AGENT_REVOKED`), operator (`OPERATOR_NOT_VERIFIED`) and key (`KEY_NOT_ACTIVE`) re-checked, because any of them may have changed since the challenge was issued.
+4. **Claims come from the registry.** `sub`, `op`, `scope` and `cnf.jkt` are read from the agent and key rows; the request supplies none of them.
+5. **Atomic.** The `agent_credentials` row (`jti`, `issued_at`, `expires_at` equal to the signed claims), the challenge consumption and `AGENT_CREDENTIAL_ISSUED` commit together. If the ledger write fails, nothing is issued and the challenge stays usable.
+6. **Issuer key from configuration.** The Mandit KYA key is the base64url 32-byte Ed25519 seed in `MANDIT_KYA_SIGNING_KEY`, with `kid` from `MANDIT_KYA_KEY_ID` (default `mandit-kya-2026-11`). Without it the route returns `503 DEPENDENCY_UNAVAILABLE`; no key is generated.
+7. Both routes send `Cache-Control: no-store`.
 
 ### 6.5 Key rotation and revocation
 

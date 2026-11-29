@@ -7,21 +7,24 @@ rolls everything back, so a registry change never exists without its ledger even
 """
 
 from collections.abc import Callable
+from datetime import datetime
 from types import TracebackType
 from typing import Literal, Protocol, Self, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .events import EventSink
-from .models import AgentKeyRow, AgentRow, OperatorRow
+from .models import AgentChallengeRow, AgentCredentialRow, AgentKeyRow, AgentRow, OperatorRow
 from .schemas import (
     AgentKeyRecord,
     AgentKeyStatus,
     AgentRecord,
     AgentStatus,
     AgentView,
+    ChallengeRecord,
+    CredentialRecord,
     IdentityError,
     OperatorRecord,
     OperatorStatus,
@@ -46,6 +49,36 @@ class RegistrationStore(Protocol):
         ...
 
     async def get_agent(self, agent_id: str) -> AgentView | None: ...
+
+    # --- Credential issuance (R3) ---
+
+    async def get_agent_key(
+        self, agent_id: str, key_id: str, *, lock: LockMode = None
+    ) -> tuple[AgentRecord, AgentKeyRecord] | None:
+        """The agent and one of its keys; None if the key does not belong to that agent.
+
+        `lock` applies to both rows: "update" serializes challenge creation per key, "share"
+        keeps a concurrent revocation or retirement waiting until a token issuance commits.
+        """
+        ...
+
+    async def count_open_challenges(self, key_id: str, now: datetime) -> int:
+        """Challenges of the key that are neither consumed nor expired at `now`."""
+        ...
+
+    async def add_challenge(self, challenge: ChallengeRecord) -> None: ...
+
+    async def consume_challenge(
+        self, challenge_id: str, *, agent_id: str, key_id: str, now: datetime
+    ) -> ChallengeRecord | None:
+        """Atomically mark an unconsumed, unexpired challenge of this agent and key as consumed.
+
+        Returns the consumed challenge, or None if no such challenge exists. Of any number of
+        concurrent calls for one challenge, at most one returns it.
+        """
+        ...
+
+    async def add_credential(self, credential: CredentialRecord) -> None: ...
 
 
 class UnitOfWork(Protocol):
@@ -157,6 +190,63 @@ class SqlRegistrationStore:
             .order_by(AgentKeyRow.created_at, AgentKeyRow.key_id)
         )
         return AgentView(_agent(row), tuple(_key(k) for k in keys.scalars()))
+
+    async def get_agent_key(
+        self, agent_id: str, key_id: str, *, lock: LockMode = None
+    ) -> tuple[AgentRecord, AgentKeyRecord] | None:
+        query = (
+            select(AgentRow, AgentKeyRow)
+            .join(AgentKeyRow, AgentKeyRow.agent_id == AgentRow.agent_id)
+            .where(AgentRow.agent_id == agent_id, AgentKeyRow.key_id == key_id)
+        )
+        if lock is not None:
+            query = query.with_for_update(read=lock == "share")
+        row = (await self._session.execute(query)).one_or_none()
+        return None if row is None else (_agent(row[0]), _key(row[1]))
+
+    async def count_open_challenges(self, key_id: str, now: datetime) -> int:
+        query = select(func.count()).where(
+            AgentChallengeRow.key_id == key_id,
+            AgentChallengeRow.consumed_at.is_(None),
+            AgentChallengeRow.expires_at > now,
+        )
+        return int((await self._session.execute(query)).scalar_one())
+
+    async def add_challenge(self, challenge: ChallengeRecord) -> None:
+        self._session.add(AgentChallengeRow(**challenge.__dict__))
+        await self._session.flush()
+
+    async def consume_challenge(
+        self, challenge_id: str, *, agent_id: str, key_id: str, now: datetime
+    ) -> ChallengeRecord | None:
+        # One conditional UPDATE is the single-use guarantee: PostgreSQL re-checks the WHERE
+        # clause after waiting for a concurrent update of the row, so exactly one caller wins.
+        statement = (
+            update(AgentChallengeRow)
+            .where(
+                AgentChallengeRow.challenge_id == challenge_id,
+                AgentChallengeRow.agent_id == agent_id,
+                AgentChallengeRow.key_id == key_id,
+                AgentChallengeRow.consumed_at.is_(None),
+                AgentChallengeRow.expires_at > now,
+            )
+            .values(consumed_at=now)
+            .returning(
+                AgentChallengeRow.challenge_id,
+                AgentChallengeRow.agent_id,
+                AgentChallengeRow.key_id,
+                AgentChallengeRow.nonce,
+                AgentChallengeRow.expires_at,
+                AgentChallengeRow.consumed_at,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        row = (await self._session.execute(statement)).one_or_none()
+        return None if row is None else ChallengeRecord(*row)
+
+    async def add_credential(self, credential: CredentialRecord) -> None:
+        self._session.add(AgentCredentialRow(**credential.__dict__))
+        await self._session.flush()
 
 
 class SqlUnitOfWork:

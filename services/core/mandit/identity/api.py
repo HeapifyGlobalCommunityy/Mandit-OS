@@ -1,9 +1,13 @@
-"""HTTP routes for operator and agent registration (modules/01 sections 6.1 and 6.2).
+"""HTTP routes for registration and credential issuance (modules/01 sections 6.1 to 6.4).
 
-The application mounts `router` and overrides two dependencies:
+The application mounts `router` and overrides these dependencies:
 
 - `get_principal`: the authenticated console or service caller. The default denies (401).
 - `get_registration_service`: the configured service. The default fails closed (503).
+- `get_credential_service`: the configured `CredentialService`. The default fails closed (503).
+
+The challenge and token routes are PUBLIC (REFERENCE 9.1): possession of the registered agent
+key is the authentication, so they take no principal.
 
 Request bodies are parsed here instead of by FastAPI so that every failure uses the error
 envelope of REFERENCE 7.6, bodies are size-limited before parsing, and JSON with duplicate
@@ -15,7 +19,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
@@ -23,14 +27,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from ulid import ULID
 
+from .credentials import CredentialService, challenge_invalid
 from .schemas import (
     ID_PATTERN,
     AgentRegistration,
     AgentView,
+    ChallengeRequest,
     IdentityError,
     OperatorRecord,
     OperatorRegistration,
     Principal,
+    TokenRequest,
+    rfc3339,
 )
 from .service import RegistrationService, directory_url
 
@@ -45,14 +53,21 @@ REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 STATUS = {
     "VALIDATION_ERROR": 400,
     "UNAUTHENTICATED": 401,
+    "CHALLENGE_INVALID": 401,
     "FORBIDDEN": 403,
+    "AGENT_REVOKED": 403,
+    "KEY_NOT_ACTIVE": 403,
     "OPERATOR_NOT_VERIFIED": 403,
     "SCOPE_DENIED": 403,
     "NOT_FOUND": 404,
     "CONFLICT": 409,
+    "RATE_LIMITED": 429,
     "INTERNAL_ERROR": 500,
     "DEPENDENCY_UNAVAILABLE": 503,
 }
+
+# Challenges and credentials must never be stored by a browser or an intermediary cache.
+NO_STORE = {"Cache-Control": "no-store"}
 
 
 def get_principal() -> Principal | None:
@@ -65,13 +80,19 @@ def get_registration_service() -> RegistrationService | None:
     return None
 
 
+def get_credential_service() -> CredentialService | None:
+    """Overridden by the application once storage, the event sink and the issuer key exist."""
+    return None
+
+
 PrincipalDep = Annotated[Principal | None, Depends(get_principal)]
 ServiceDep = Annotated[RegistrationService | None, Depends(get_registration_service)]
+CredentialDep = Annotated[CredentialService | None, Depends(get_credential_service)]
 
 
 def timestamp(value: datetime) -> str:
     """RFC 3339, UTC, millisecond precision, Z suffix (REFERENCE 7.3)."""
-    return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return rfc3339(value)
 
 
 def _request_id(request: Request) -> str:
@@ -80,7 +101,11 @@ def _request_id(request: Request) -> str:
 
 
 def _error(
-    request_id: str, code: str, message: str, details: dict[str, Any] | None = None
+    request_id: str,
+    code: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     if code not in STATUS:
         code, message, details = "INTERNAL_ERROR", "Internal error", None
@@ -94,7 +119,7 @@ def _error(
                 "details": details or {},
             }
         },
-        headers={"X-Request-ID": request_id},
+        headers={**(headers or {}), "X-Request-ID": request_id},
     )
 
 
@@ -142,25 +167,55 @@ async def _parse[Model: BaseModel](request: Request, model: type[Model]) -> Mode
         ) from exc
 
 
+Result = tuple[int, dict[str, Any]]
+
+
+async def _run(
+    request: Request,
+    action: Callable[[], Awaitable[Result]],
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """Run a route body; map IdentityError to the error envelope and anything else to 500."""
+    request_id = _request_id(request)
+    try:
+        status, content = await action()
+    except IdentityError as exc:
+        return _error(request_id, exc.code, exc.message, exc.details, headers)
+    except Exception:
+        logger.exception("identity request failed", extra={"request_id": request_id})
+        return _error(request_id, "INTERNAL_ERROR", "Internal error", headers=headers)
+    return JSONResponse(
+        status_code=status, content=content, headers={**(headers or {}), "X-Request-ID": request_id}
+    )
+
+
 async def _handle(
     request: Request,
     principal: Principal | None,
     service: RegistrationService | None,
-    action: Callable[[RegistrationService, Principal], Awaitable[tuple[int, dict[str, Any]]]],
+    action: Callable[[RegistrationService, Principal], Awaitable[Result]],
 ) -> JSONResponse:
-    request_id = _request_id(request)
-    try:
+    async def guarded() -> Result:
         if principal is None:
             raise IdentityError("UNAUTHENTICATED", "Authentication required")
         if service is None:
             raise IdentityError("DEPENDENCY_UNAVAILABLE", "Identity registry is not configured")
-        status, content = await action(service, principal)
-    except IdentityError as exc:
-        return _error(request_id, exc.code, exc.message, exc.details)
-    except Exception:
-        logger.exception("identity request failed", extra={"request_id": request_id})
-        return _error(request_id, "INTERNAL_ERROR", "Internal error")
-    return JSONResponse(status_code=status, content=content, headers={"X-Request-ID": request_id})
+        return await action(service, principal)
+
+    return await _run(request, guarded)
+
+
+async def _handle_credential(
+    request: Request,
+    service: CredentialService | None,
+    action: Callable[[CredentialService], Awaitable[Result]],
+) -> JSONResponse:
+    async def guarded() -> Result:
+        if service is None:
+            raise IdentityError("DEPENDENCY_UNAVAILABLE", "Credential issuance is not configured")
+        return await action(service)
+
+    return await _run(request, guarded, NO_STORE)
 
 
 ID_KIND = {"op": "Operator", "agt": "Agent"}
@@ -280,3 +335,35 @@ async def get_agent(
         return 200, agent_body(await svc.get_agent(who, _checked_id("agt", agent_id)))
 
     return await _handle(request, principal, service, action)
+
+
+@router.post("/v1/agents/{agent_id}/challenge")
+async def create_challenge(agent_id: str, request: Request, service: CredentialDep) -> JSONResponse:
+    async def action(svc: CredentialService) -> Result:
+        body = await _parse(request, ChallengeRequest)
+        challenge = await svc.create_challenge(_checked_id("agt", agent_id), body)
+        return 200, {
+            "challenge_id": challenge.challenge_id,
+            "nonce": challenge.nonce,
+            "expires_at": timestamp(challenge.expires_at),
+        }
+
+    return await _handle_credential(request, service, action)
+
+
+@router.post("/v1/agents/{agent_id}/token")
+async def issue_token(agent_id: str, request: Request, service: CredentialDep) -> JSONResponse:
+    async def action(svc: CredentialService) -> Result:
+        body = await _parse(request, TokenRequest)
+        if not ID_PATTERN["agt"].fullmatch(agent_id):
+            # No challenge can exist for a malformed agent ID; same answer as any other miss.
+            raise challenge_invalid()
+        credential = await svc.issue_token(agent_id, body)
+        return 200, {
+            "access_token": credential.access_token,
+            "token_type": "KYA",
+            "expires_in": credential.expires_in,
+            "scope": " ".join(credential.scopes),
+        }
+
+    return await _handle_credential(request, service, action)

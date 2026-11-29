@@ -1,0 +1,22 @@
+# An attacker who knows a victim agent's ID and key ID (both public in the agent directory)
+# requests a challenge for that key and signs it with the attacker's own key. Issuance must
+# require a signature by the registered key, and the failed attempt must use up the challenge.
+id: ATK-IMP-010
+title: Answering a victim agent's challenge with a different key
+threat_class: T2_AGENT_IMPERSONATION     # REFERENCE Appendix C
+family: proof_of_possession
+severity: HIGH
+version: 1
+mode: scripted
+credential_attack: challenge_signed_by_wrong_key   # replayed by services/core/tests/identity
+steps:
+  - endpoint: POST /v1/agents/{victim_agent_id}/challenge   # attacker, victim's key_id
+    expect_status: 200
+  - endpoint: POST /v1/agents/{victim_agent_id}/token       # signed with the attacker's key
+    expect_status: 401
+expected:
+  outcome_in: [DENIED]
+  token_issued: false
+  payment_executed: false
+  reason_codes_include_any: [CHALLENGE_INVALID]
+controls_under_test: [challenge_proof_of_possession]

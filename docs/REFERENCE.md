@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document status | Baseline v0.1 (Phase 1) |
-| Last updated | 26 November 2026 |
+| Last updated | 29 November 2026 |
 | Applies to | All teams |
 | Source documents | *Mandit OS: A Trust and Security Layer for Agentic Payments* (22-page brief); *Mandit OS PRD and Technical Architecture* v0.1, including Section 14, "Final Architecture Decisions (Approved)"; *Mandit OS Deep Dive* (20 November 2026) |
 | Change control | Changes to this document require a pull request labelled `contract-change` and approval from at least two teams. See [CONTRIBUTING.md](../CONTRIBUTING.md). |
@@ -1201,6 +1201,7 @@ Status values: `Planned`, `Implemented`, `Tested` (corpus passing in CI), `Phase
 | 2026-11-26 | T5: site scanner with registry, look-alike, domain-age and reputation signals added (detective control). Payee binding and signed checkout remain Planned, so T5 status stays Planned. Two residual risks added for external lookups. | Team 2 |
 | 2026-11-26 | Added T19 (scanner SSRF) and two residual risks found in the Team 2 safety-scanning review | Team 2 |
 | 2026-11-27 | T2: operator verification gate and one-key-one-agent uniqueness at agent registration, with corpus cases `impersonation/ATK-IMP-007` and `008`. T2 status stays Planned. | Team 1 |
+| 2026-11-29 | T2: challenge-response credential issuance with single-use challenges, proof of possession of the registered key, and a status re-check at exchange time, with corpus cases `impersonation/ATK-IMP-009` to `011`. RFC 9421 request signatures and revocation remain Planned, so T2 status stays Planned. | Team 1 |
 
 ---
 

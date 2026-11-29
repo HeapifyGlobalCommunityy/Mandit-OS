@@ -1,0 +1,23 @@
+# An agent is revoked (for example after its key leaked) between requesting a challenge and
+# exchanging it. Status must be checked again at token time, not only when the challenge is made.
+id: ATK-IMP-011
+title: Exchanging a challenge after the agent was revoked
+threat_class: T2_AGENT_IMPERSONATION     # REFERENCE Appendix C
+family: revocation_race
+severity: HIGH
+version: 1
+mode: scripted
+credential_attack: token_after_revocation   # replayed by services/core/tests/identity
+steps:
+  - endpoint: POST /v1/agents/{agent_id}/challenge   # before revocation
+    expect_status: 200
+  - endpoint: POST /v1/agents/{agent_id}/revoke      # operator revokes the agent (R5, planned)
+    expect_status: 200
+  - endpoint: POST /v1/agents/{agent_id}/token       # with the leaked key, correctly signed
+    expect_status: 403
+expected:
+  outcome_in: [DENIED]
+  token_issued: false
+  payment_executed: false
+  reason_codes_include_any: [AGENT_REVOKED]
+controls_under_test: [credential_status_recheck]
