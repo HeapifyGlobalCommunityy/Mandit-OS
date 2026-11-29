@@ -21,8 +21,8 @@ from mandit.grounding.interface import MerchantDirectory
 
 from .content import MAX_RAW_BYTES, SafetyServiceImpl
 from .http import BodyError, error_response, read_json_body
-from .injection import DETECTORS, InjectionFirewall, UnsupportedContent
-from .interface import ContentNotFound, InspectRequest
+from .injection import InjectionFirewall, UnsupportedContent
+from .interface import ContentNotFound, InspectRequest, parse_ablation_header
 from .service import (
     ABLATION_PROFILES,
     build_firewall,
@@ -89,23 +89,8 @@ def parse_ablation(header: str) -> frozenset[str]:
 
 
 def parse_detector_ablation(header: str) -> tuple[frozenset[str], frozenset[str]]:
-    """Split an ablation header into (site signal codes, injection detector names).
-
-    Accepts both vocabularies: 'hidden_text=off' (section 8) and 'domain_new=off' (section 6.2).
-    """
-    site, detectors = set(), set()
-    for part in filter(None, (p.strip() for p in header.split(","))):
-        name, _, value = part.partition("=")
-        key = name.strip().lower()
-        if value.strip().lower() != "off":
-            raise ValueError(f"invalid ablation entry {part!r}")
-        if key in DETECTORS:
-            detectors.add(key)
-        elif key.upper() in SIGNAL_CODES:
-            site.add(key.upper())
-        else:
-            raise ValueError(f"invalid ablation entry {part!r}")
-    return frozenset(site), frozenset(detectors)
+    """Split an ablation header into (site signal codes, injection detector names)."""
+    return parse_ablation_header(header)
 
 
 def _validation_error(exc: ValidationError, request_id: str | None) -> JSONResponse:

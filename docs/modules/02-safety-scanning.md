@@ -42,7 +42,9 @@ Team 2 also owns the **Tool Gateway**, the policy enforcement point through whic
 ```python
 # services/core/mandit/safety/interface.py
 class SafetyService(Protocol):
-    async def inspect(self, req: InspectRequest) -> ContentReport: ...
+    async def inspect(self, req: InspectRequest, *,
+                      disabled_site: frozenset[str] = frozenset(),        # ablation (§8)
+                      disabled_detectors: frozenset[str] = frozenset()) -> ContentReport: ...
     async def get_content(self, content_id: str) -> ContentRecord: ...
     async def get_risk(self, content_ids: list[str], merchant_domain: str) -> RiskSummary: ...
 
@@ -57,7 +59,7 @@ class RiskSummary:
     scanner_version: str
 ```
 
-Implemented in `services/core/mandit/safety/interface.py` (with `ContentRecord`, `ContentReport`, `InspectRequest` and `ContentNotFound`). Sequences in `RiskSummary` are tuples so that the value is immutable and hashable inside Team 4's frozen decision inputs; consumers that read them as lists are unaffected. `RiskSignal` is `{code, weight, detail, source}`, where `source` is `domain_scan` or the `content_id` the signal came from; injection techniques appear with `weight: 0.0`.
+Implemented in `services/core/mandit/safety/interface.py` (with `ContentRecord`, `ContentReport`, `InspectRequest` and `ContentNotFound`). It also exports, for the gateway, `parse_ablation_header` (§8), the `inspect` errors `InvalidScanTarget` and `UnsupportedContent`, and the scanner egress guard (`EgressPolicy`, `EgressRefused`, `resolve_checked`, §6.5). Sequences in `RiskSummary` are tuples so that the value is immutable and hashable inside Team 4's frozen decision inputs; consumers that read them as lists are unaffected. `RiskSignal` is `{code, weight, detail, source}`, where `source` is `domain_scan` or the `content_id` the signal came from; injection techniques appear with `weight: 0.0`.
 
 `get_risk` is computed only from server-side state: the stored scan reports of the referenced content and a fresh scan of the merchant domain (the worse of the fresh scan and any stored scan of the merchant's own pages wins). It never accepts a score, level or page HTML from the caller. An unknown `content_id` raises `ContentNotFound` (HTTP 404 `CONTENT_NOT_FOUND`) instead of being skipped, so a missing source cannot lower the risk.
 
@@ -295,6 +297,21 @@ Every tool response is returned in the uniform envelope defined in [REFERENCE.md
 }
 ```
 
+### 5.5 Implementation status
+
+The pipeline (§5.1), all eight tools, untrusted wrapping (§5.4), `POST /mcp` and the REST mirror are implemented in `services/core/mandit/gateway/`, with tests in `services/core/tests/gateway/`. The modules it calls do not all exist yet, so the `cloud` profile refuses to start:
+
+| Dependency | Phase 1 state |
+|---|---|
+| `verify_request` (Team 1) | Stand-in: one dev agent with a static token (`MANDIT_DEV_AGENT_TOKEN`), no RFC 9421 proof of possession |
+| Mandates (Team 1) | Stand-in: fixture file, no signature check |
+| Transactions (Team 5) | In memory |
+| Checkout snapshots, proposals (Team 3); decisions, payments (Team 4) | Not wired: `503 DEPENDENCY_UNAVAILABLE` (fail closed) |
+| `tool_calls` table, Redis rate limit | In memory |
+| `web.fetch` | Static HTML over guarded HTTP(S); no Playwright yet |
+
+`MCP` is stateless streamable HTTP with JSON responses only. Design decisions are in the gateway design note (`services/core/mandit/gateway/README.md`).
+
 ## 6. Web Safety Scanner
 
 ### 6.1 `POST /v1/safety/site-scan`
@@ -416,7 +433,7 @@ Returns who is behind a bare host name, without scanning a page.
 | `domain_reputation` table adapter | Not implemented. The `cloud` profile refuses to start without it |
 | `SafetyService`, `get_risk`, `RiskSummary` (§3), content records (§7.3) | Implemented, in-memory store |
 | Injection firewall (§7) | Implemented (static visibility analysis) |
-| Tool gateway (§5) | Not implemented |
+| Tool gateway (§5) | Implemented with Phase 1 stand-ins (§5.5) |
 
 Local testing: `cd services/core && python -m mandit.devserver` serves the implemented routes and the merchant registry routes on `127.0.0.1:8000`, without authentication. `MANDIT_PROFILE` selects the profile and `MANDIT_REGISTRY_FILE` selects another registry file.
 

@@ -179,7 +179,7 @@ def _lab(rgb: tuple[int, int, int]) -> tuple[float, float, float]:
 
 def delta_e(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
     la, lb = _lab(a), _lab(b)
-    return sum((p - q) ** 2 for p, q in zip(la, lb, strict=True)) ** 0.5
+    return float(sum((p - q) ** 2 for p, q in zip(la, lb, strict=True)) ** 0.5)
 
 
 def hiding_reason(decls: dict[str, str]) -> str | None:
