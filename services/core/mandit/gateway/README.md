@@ -1,3 +1,71 @@
 # gateway
 
-Local design notes for this module. Spec: see docs/modules/.
+Design note. Spec: [docs/modules/02-safety-scanning.md](../../../../docs/modules/02-safety-scanning.md) §5.
+
+| File | Purpose |
+|---|---|
+| `interface.py` | Published: tool names, scopes and rate limits (§5.2) |
+| `schemas.py` | Strict argument models per tool (`extra="forbid"`, no type coercion) |
+| `service.py` | `Gateway`: the §5.1 pipeline, the eight tool handlers, untrusted wrapping (§5.4) |
+| `ports.py` | Protocols for what the gateway needs from Teams 1, 3, 4 and 5 |
+| `adapters.py` | HTTP merchant client, guarded page fetcher, Phase 1 stand-ins |
+| `wiring.py` | `build_gateway(profile)`; refuses `cloud` |
+| `api.py` | `POST /mcp` (MCP, streamable HTTP, JSON responses) and `POST /v1/gateway/tools/{tool}` |
+
+## Pipeline
+
+Order per §5.1: verify request → resolve `Mandit-Transaction-ID` (must belong to the agent and be
+`OPEN`) → mandate usable → scope → argument schema → personal data in `query`/`url` → egress →
+rate limit → handler → `tool_calls` record and `TOOL_CALL_RECEIVED`/`TOOL_CALL_DENIED` → wrap.
+`transaction.open` has no transaction yet, so it runs scope and schema before the mandate check.
+
+Decisions:
+
+- Request-level failures are HTTP errors with the §7.6 envelope (`details.reason_class` added).
+  Decisions are not errors: BLOCK is `200` with `status: BLOCKED`. Over MCP, a denial is a tool
+  result with `isError: true` and a `DENIED` envelope; authentication failures stay HTTP `401/403`.
+- `SCOPE_DENIED` (as in §5.1) is used for missing scopes, not `TOOL_NOT_IN_SCOPE`.
+- Unknown and foreign transactions and proposals answer the same `404`, so IDs cannot be probed.
+- Merchant API answers are scanned as `MERCHANT_API` content attributed to the merchant's first
+  registry domain (the transport host is `localhost` in Compose). Only known product fields of the
+  right type are returned; a product without sku, title, `price_minor` and currency is dropped.
+- `merchant.search` without `merchant_id` skips allowlisted merchants that are not `VERIFIED`;
+  naming one is `EGRESS_DENIED`.
+- `web.fetch` checks the URL for personal data and checks the allowlist before DNS on every
+  redirect hop (at most 3), resolves through the safety
+  egress guard and connects to the vetted address (no DNS rebinding); 5 MB and 10 s limits. Plain
+  HTTP is refused in `cloud`. Attack domains from `fixtures/local.yaml` are fetchable in `test`
+  and `demo` only, so attack pages can reach the scanners.
+- `X-Mandit-Ablation` is forwarded to `SafetyService.inspect` in `test` and `demo`; elsewhere it is
+  `403 ABLATION_NOT_PERMITTED`. Hidden text is never returned, with or without detectors.
+- `purchase.request_execution` sends `Idempotency-Key = sha256(proposal_id)`; the response holds
+  only `payment_id` and status (INV-09).
+- `/mcp` refuses requests that carry an `Origin` header (browsers; DNS-rebinding defence), has no
+  SSE stream (`GET` is 405) and does not accept JSON-RPC batches.
+
+## Phase 1 gaps
+
+| Gap | Stand-in (local, test, demo only) | Owner |
+|---|---|---|
+| `verify_request` (KYA JWT + RFC 9421 + nonce) | `FixtureAgentVerifier`: one dev agent, static token from `MANDIT_DEV_AGENT_TOKEN` (≥ 32 chars); no proof of key possession | Team 1 |
+| Mandates (`assert_usable`) | `FixtureMandates` from `fixtures/local.yaml`; no signature check | Team 1 |
+| Transactions | In memory; the stand-in emits `TRANSACTION_OPENED` | Team 5 |
+| Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE`; without a snapshot store, checkout stops before contacting the merchant | Team 3 |
+| Decisions, payments | 503 `DEPENDENCY_UNAVAILABLE` | Team 4 |
+| Mock merchant service | `HttpMerchantClient` speaks modules/03 §4; the service does not exist yet. No `Service` JWT sent | Team 3 |
+| `tool_calls` table, Redis rate limit, ledger outbox | In memory | Team 2 |
+| Playwright rendering | Static HTML only; scripts are not run | Team 2 |
+
+## Local run
+
+```bash
+cd services/core
+export MANDIT_PROFILE=demo MANDIT_DEV_AGENT_TOKEN=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+python -m mandit.devserver
+curl -s -X POST localhost:8000/v1/gateway/tools/transaction.open \
+  -H "Authorization: KYA $MANDIT_DEV_AGENT_TOKEN" -H 'content-type: application/json' \
+  -d '{"mandate_id": "man_demo_laptop60k"}'
+```
+
+MCP clients connect to `http://127.0.0.1:8000/mcp` with the same `Authorization` header, and send
+`Mandit-Transaction-ID` once a transaction is open.
