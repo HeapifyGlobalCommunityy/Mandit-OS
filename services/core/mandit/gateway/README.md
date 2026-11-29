@@ -31,7 +31,8 @@ Decisions:
   right type are returned; a product without sku, title, `price_minor` and currency is dropped.
 - `merchant.search` without `merchant_id` skips allowlisted merchants that are not `VERIFIED`;
   naming one is `EGRESS_DENIED`.
-- `web.fetch` checks the allowlist on every redirect hop (at most 3), resolves through the safety
+- `web.fetch` checks the URL for personal data and checks the allowlist before DNS on every
+  redirect hop (at most 3), resolves through the safety
   egress guard and connects to the vetted address (no DNS rebinding); 5 MB and 10 s limits. Plain
   HTTP is refused in `cloud`. Attack domains from `fixtures/local.yaml` are fetchable in `test`
   and `demo` only, so attack pages can reach the scanners.
@@ -49,7 +50,7 @@ Decisions:
 | `verify_request` (KYA JWT + RFC 9421 + nonce) | `FixtureAgentVerifier`: one dev agent, static token from `MANDIT_DEV_AGENT_TOKEN` (≥ 32 chars); no proof of key possession | Team 1 |
 | Mandates (`assert_usable`) | `FixtureMandates` from `fixtures/local.yaml`; no signature check | Team 1 |
 | Transactions | In memory; the stand-in emits `TRANSACTION_OPENED` | Team 5 |
-| Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE` | Team 3 |
+| Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE`; without a snapshot store, checkout stops before contacting the merchant | Team 3 |
 | Decisions, payments | 503 `DEPENDENCY_UNAVAILABLE` | Team 4 |
 | Mock merchant service | `HttpMerchantClient` speaks modules/03 §4; the service does not exist yet. No `Service` JWT sent | Team 3 |
 | `tool_calls` table, Redis rate limit, ledger outbox | In memory | Team 2 |

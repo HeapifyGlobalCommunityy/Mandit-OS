@@ -61,7 +61,7 @@ def build_gateway(profile: str) -> Gateway:
         merchants=HttpMerchantClient(),
         fetcher=GuardedPageFetcher(fetch_policy(profile)),
         safety=build_safety_service(profile),
-        checkouts=Unavailable("Checkout snapshots (Team 3)"),
+        checkouts=None,
         proposals=Unavailable("Proposals (Team 3)"),
         decisions=Unavailable("Policy decisions (Team 4)"),
         payments=Unavailable("Payments (Team 4)"),

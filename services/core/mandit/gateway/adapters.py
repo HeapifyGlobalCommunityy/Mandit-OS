@@ -7,7 +7,7 @@ outside the cloud profile (``wiring.py`` refuses it):
   (KYA JWT + RFC 9421 signature + nonce) exists. It proves nothing about key possession.
 - ``FixtureMandates``: mandates from a file, until the mandates module exists. No signature check.
 - In-memory transactions, tool-call log and rate limiter (the spec's Redis bucket comes later).
-- ``Unavailable``: Team 3 checkouts and proposals, Team 4 decisions and payments. Every call fails
+- ``Unavailable``: Team 3 proposals, Team 4 decisions and payments. Every call fails
   closed with 503 until those are wired.
 """
 
@@ -35,10 +35,10 @@ from mandit.safety.interface import EgressPolicy, EgressRefused, resolve_checked
 
 from .errors import GatewayError, identity_error, unavailable
 from .ports import (
-    CheckoutSnapshot,
     DecisionView,
     EventSink,
     FetchedPage,
+    FetchTargetCheck,
     GatewayRequest,
     MandateView,
     PaymentView,
@@ -259,9 +259,6 @@ class Unavailable:
     def __init__(self, what: str) -> None:
         self._what = what
 
-    async def store_checkout(self, signed: str, merchant_id: str, txn: str) -> CheckoutSnapshot:
-        raise unavailable(self._what)
-
     async def create_proposal(self, req: ProposalCreate, agent: AgentContext) -> ProposalView:
         raise unavailable(self._what)
 
@@ -383,7 +380,7 @@ class GuardedPageFetcher:
         self._max_redirects = max_redirects
         self._transport = transport
 
-    async def fetch(self, url: str, allowed: Callable[[str], bool]) -> FetchedPage:
+    async def fetch(self, url: str, check_target: FetchTargetCheck) -> FetchedPage:
         current = url
         try:
             async with httpx.AsyncClient(
@@ -393,7 +390,8 @@ class GuardedPageFetcher:
                 trust_env=False,
             ) as client:
                 for _ in range(self._max_redirects + 1):
-                    request = await self._build(client, current, allowed)
+                    host = await check_target(current)
+                    request = await self._build(client, current, host)
                     resp = await client.send(request, stream=True)
                     try:
                         location = resp.headers.get("location")
@@ -408,13 +406,8 @@ class GuardedPageFetcher:
             raise unavailable("The page") from exc
         raise unavailable("The page (too many redirects)")
 
-    async def _build(
-        self, client: httpx.AsyncClient, url: str, allowed: Callable[[str], bool]
-    ) -> httpx.Request:
+    async def _build(self, client: httpx.AsyncClient, url: str, host: str) -> httpx.Request:
         parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-        if parts.scheme not in ("http", "https") or not host or not allowed(host):
-            raise _egress()
         port = parts.port or (443 if parts.scheme == "https" else 80)
         try:
             addr = await self._resolve(host, port, self._policy)

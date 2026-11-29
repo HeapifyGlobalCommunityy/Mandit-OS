@@ -7,7 +7,7 @@ exists, ``adapters.py`` supplies a fixture or an adapter that fails closed with 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -154,9 +154,12 @@ class MerchantClient(Protocol):
         ...
 
 
+FetchTargetCheck = Callable[[str], Awaitable[str]]
+
+
 class PageFetcher(Protocol):
-    async def fetch(self, url: str, allowed: Callable[[str], bool]) -> FetchedPage:
-        """``allowed(host) -> bool`` is re-checked on every redirect hop."""
+    async def fetch(self, url: str, check_target: FetchTargetCheck) -> FetchedPage:
+        """Validate each complete URL before DNS; the check returns its authorized host."""
         ...
 
 

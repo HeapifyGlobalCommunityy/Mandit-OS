@@ -485,11 +485,14 @@ def test_pii_patterns(query, found):
 
 
 def test_pii_in_egress_is_denied_without_values(env):
-    r = env.tool("merchant.search", {"query": "laptop for priya@example.com"})
+    args = {"query": "laptop for priya@example.com"}
+    r = env.tool("merchant.search", args)
     assert r.status_code == 403 and code(r) == "PII_IN_EGRESS"
     pii = [e for e in env.events.items if e[0] == "PII_IN_EGRESS"]
     assert pii[0][3] == {"tool_name": "merchant.search", "pattern_types": ["EMAIL"]}
     assert "priya" not in json.dumps([e[3] for e in env.events.items])
+    record = env.log.records[-1]
+    assert record.args == {} and record.args_hash == digest(args)
     assert env.upstream.requests == []
 
 
@@ -598,6 +601,21 @@ def test_web_fetch_follows_redirects_inside_the_allowlist_only(env):
     assert r.status_code == 403 and code(r) == "EGRESS_DENIED"
 
 
+def test_web_fetch_checks_redirect_for_pii_before_sending(env):
+    env.upstream.pages["croma.mock.mandit.local/old"] = httpx.Response(
+        302, headers={"location": "/new?contact=shopper%40example.com"}
+    )
+    response = env.tool("web.fetch", {"url": "http://croma.mock.mandit.local/old"})
+    assert response.status_code == 403 and code(response) == "PII_IN_EGRESS"
+    assert [request.url.path for request in env.upstream.requests] == ["/old"]
+    events = [event for event in env.events.items if event[0] == "PII_IN_EGRESS"]
+    assert [event[3] for event in events] == [
+        {"tool_name": "web.fetch", "pattern_types": ["EMAIL"]}
+    ]
+    assert env.log.records[-1].deny_code == "PII_IN_EGRESS"
+    assert env.log.records[-1].args == {}
+
+
 def test_web_fetch_upstream_error_is_failed(env):
     r = env.tool("web.fetch", {"url": "http://croma.mock.mandit.local/missing"})
     assert r.status_code == 200 and r.json()["status"] == "FAILED"
@@ -696,12 +714,13 @@ def test_status_before_a_decision_is_pending(env):
 
 
 def test_missing_modules_fail_closed():
-    e = Env(proposals=Unavailable("Proposals"), checkouts=Unavailable("Checkouts"))
+    e = Env(proposals=Unavailable("Proposals"), checkouts=None)
     e.open()
     for tool in ("purchase.propose", "merchant.create_checkout"):
         r = e.tool(tool, VALID_ARGS[tool])
         assert r.status_code == 503 and code(r) == "DEPENDENCY_UNAVAILABLE"
         assert e.log.records[-1].outcome == "ERROR"
+    assert e.upstream.requests == []
 
 
 def test_unexpected_failure_is_500_and_recorded(env):

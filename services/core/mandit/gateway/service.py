@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from pydantic import ValidationError
 from ulid import ULID
@@ -35,7 +35,7 @@ from mandit.safety.interface import (
 )
 
 from . import schemas as s
-from .errors import GatewayError
+from .errors import GatewayError, unavailable
 from .interface import TOOLS
 from .ports import (
     AddressBook,
@@ -174,7 +174,7 @@ class Gateway:
         merchants: MerchantClient,
         fetcher: PageFetcher,
         safety: SafetyService,
-        checkouts: CheckoutStore,
+        checkouts: CheckoutStore | None,
         proposals: ProposalService,
         decisions: DecisionPort,
         payments: PaymentPort,
@@ -246,9 +246,9 @@ class Gateway:
                 mandate = await self._mandates.assert_usable(txn.mandate_id, agent)
                 self._check_scope(tool, agent)
                 parsed = self._parse(tool, args)
-                await self._check_egress(tool, parsed, mandate, agent, txn, tool_call_id)
-                self._rate_limit(tool, agent)
                 call = Call(tool_call_id, agent, txn, mandate, *disabled)
+                await self._check_egress(tool, parsed, call)
+                self._rate_limit(tool, agent)
             result = cast(dict[str, Any], await self._handlers[tool](call, parsed))
         except GatewayError as exc:
             outcome = "ERROR" if exc.status >= 500 else "DENIED"
@@ -308,41 +308,38 @@ class Gateway:
                 400, "TOOL_ARGS_INVALID", "Arguments failed validation", details={"errors": errors}
             ) from exc
 
-    async def _check_egress(
-        self,
-        tool: str,
-        args: Any,
-        mandate: MandateView,
-        agent: AgentContext,
-        txn: Transaction,
-        tool_call_id: str,
-    ) -> None:
-        free_text = {"merchant.search": "query", "web.fetch": "url"}.get(tool)
-        if free_text and (found := find_pii(getattr(args, free_text))):
+    async def _check_pii(self, tool: str, text: str, call: Call) -> None:
+        if found := find_pii(text):
             await self._events.emit(
                 "PII_IN_EGRESS",
-                txn.transaction_id,
-                {"agent_id": agent.agent_id, "tool_call_id": tool_call_id},
+                call.txn.transaction_id,
+                {"agent_id": call.agent.agent_id, "tool_call_id": call.tool_call_id},
                 {"tool_name": tool, "pattern_types": found},
-                _actor(agent),
+                _actor(call.agent),
             )
             raise GatewayError(
                 403, "PII_IN_EGRESS", "Outbound text contains personal data", reason_class="SAFETY"
             )
+
+    async def _check_egress(self, tool: str, args: Any, call: Call) -> None:
+        if tool == "merchant.search":
+            await self._check_pii(tool, args.query, call)
         merchant_id = getattr(args, "merchant_id", None)
         if tool.startswith("merchant.") and merchant_id is not None:
-            if merchant_id not in mandate.allowed_merchants:
+            if merchant_id not in call.man.allowed_merchants:
                 raise _egress_denied()
         if tool == "web.fetch":
-            scheme, host = _host(args.url)
-            if scheme == "http" and self.profile == "cloud":
-                raise _egress_denied()
-            if not self._fetch_allowed(mandate)(host):
-                raise _egress_denied()
+            await self._check_fetch_target(args.url, call)
 
-    def _fetch_allowed(self, mandate: MandateView) -> Callable[[str], bool]:
-        domains = frozenset(mandate.allowed_domains) | self._extra_fetch
-        return lambda host: owned_by(host.lower().rstrip("."), domains)
+    async def _check_fetch_target(self, url: str, call: Call) -> str:
+        scheme, host = _host(url)
+        await self._check_pii("web.fetch", unquote_plus(url), call)
+        domains = frozenset(call.man.allowed_domains) | self._extra_fetch
+        if (scheme == "http" and self.profile == "cloud") or not owned_by(
+            host.rstrip("."), domains
+        ):
+            raise _egress_denied()
+        return host
 
     def _rate_limit(self, tool: str, agent: AgentContext) -> None:
         if not self._limiter.allow(f"{agent.agent_id}:{tool}", TOOLS[tool][1]):
@@ -369,7 +366,7 @@ class Gateway:
                 agent.agent_id,
                 tool,
                 args_hash,
-                args,
+                args if outcome == "OK" else {},
                 outcome,
                 code,
                 latency_ms,
@@ -478,7 +475,7 @@ class Gateway:
         return envelope("OK", {"product": data}, provenance=report.record.provenance())
 
     async def _web_fetch(self, call: Call, args: s.WebFetchArgs) -> dict[str, Any]:
-        page = await self._fetcher.fetch(args.url, self._fetch_allowed(call.man))
+        page = await self._fetcher.fetch(args.url, lambda url: self._check_fetch_target(url, call))
         if not 200 <= page.status_code < 300:
             return envelope("FAILED", {"url": page.url, "http_status": page.status_code})
         report = await self._inspect(call, "WEB_PAGE", page.url, page)
@@ -505,6 +502,8 @@ class Gateway:
         return envelope("OK", data, provenance=record.provenance())
 
     async def _create_checkout(self, call: Call, args: s.CreateCheckoutArgs) -> dict[str, Any]:
+        if self._checkouts is None:
+            raise unavailable("Checkout snapshots (Team 3)")
         merchant = await self._merchant(args.merchant_id)
         ship_to = await self._addresses.resolve(call.txn.user_id, args.ship_to_ref)
         if ship_to is None:

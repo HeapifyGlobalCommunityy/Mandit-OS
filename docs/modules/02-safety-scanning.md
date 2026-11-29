@@ -542,7 +542,7 @@ Site signals are switched on or off per signal in `safety/config/site-scan-1.0.0
 
 ## 9. Privacy and Redaction
 
-- Tool-call `args` are stored with `ship_to_ref` and `payment_ref` intact (they are handles). Free-text query arguments are scanned for personal data patterns (phone numbers, email addresses, PIN codes). A match emits `PII_IN_EGRESS` and the call is denied in Phase 1.
+- Successful tool calls store `args` with `ship_to_ref` and `payment_ref` intact (they are handles). Denied and errored calls keep the argument hash but not the raw arguments. Merchant search queries and each outbound `web.fetch` URL (including redirects) are scanned for personal data before sending. A match denies the call and emits `PII_IN_EGRESS` with pattern names, not values.
 - Raw content blobs are stored separately from metadata, so that they can be purged without breaking the hash references.
 
 ## 10. Ledger Events Emitted
