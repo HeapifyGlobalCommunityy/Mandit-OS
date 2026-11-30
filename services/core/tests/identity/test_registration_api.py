@@ -1,5 +1,7 @@
 """HTTP contract of the registration routes (modules/01 sections 6.1 and 6.2)."""
 
+import base64
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -79,7 +81,10 @@ def test_register_webcrypto_user_key(client, caller, registry):
     }
     key = registry.db.user_keys[key_id]
     assert key.user_id == STRANGER.id
-    assert key.jwk == {name: WEBCRYPTO_PUBLIC[name] for name in ("crv", "kty", "x", "y")}
+    public_members = {name: WEBCRYPTO_PUBLIC[name] for name in ("crv", "kty", "x", "y")}
+    assert key.jwk == public_members
+    canonical = json.dumps(public_members, separators=(",", ":")).encode("ascii")
+    expected_thumbprint = base64.urlsafe_b64encode(hashlib.sha256(canonical).digest()).decode()
     (event,) = registry.db.events
     assert event.event_type == "USER_KEY_REGISTERED" and event.transaction_id is None
     assert event.actor == {"type": "USER", "id": STRANGER.id} and event.refs == {
@@ -88,7 +93,7 @@ def test_register_webcrypto_user_key(client, caller, registry):
     assert event.payload == {
         "key_id": key_id,
         "alg": "ES256",
-        "key_thumbprint": "TIOCbnzTEA63LNPbejtuD97SO9LYsi64-VI_G-oq7jg",
+        "key_thumbprint": expected_thumbprint.rstrip("="),
     }
 
 
