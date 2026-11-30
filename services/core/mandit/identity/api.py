@@ -38,6 +38,7 @@ from .schemas import (
     OperatorRegistration,
     Principal,
     TokenRequest,
+    UserKeyRegistration,
     rfc3339,
 )
 from .service import RegistrationService, directory_url
@@ -265,6 +266,22 @@ def agent_body(view: AgentView) -> dict[str, Any]:
         ],
         "directory_url": directory_url(agent.agent_id),
     }
+
+
+@router.post("/v1/users/me/keys", status_code=201)
+async def register_user_key(
+    request: Request, principal: PrincipalDep, service: ServiceDep
+) -> JSONResponse:
+    async def action(svc: RegistrationService, who: Principal) -> Result:
+        key = await svc.register_user_key(who, await _parse(request, UserKeyRegistration))
+        return 201, {
+            "key_id": key.key_id,
+            "alg": key.alg,
+            "status": key.status,
+            "created_at": timestamp(key.created_at),
+        }
+
+    return await _handle(request, principal, service, action)
 
 
 @router.post("/v1/operators")

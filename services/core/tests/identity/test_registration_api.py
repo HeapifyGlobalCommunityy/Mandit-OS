@@ -2,11 +2,22 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from identity_support import ADMIN, ALL_SCOPES, SERVICE, Registry, agent_request, operator_request
+from identity_support import (
+    ADMIN,
+    ALL_SCOPES,
+    SERVICE,
+    STRANGER,
+    WEBCRYPTO_PUBLIC,
+    Registry,
+    agent_request,
+    operator_request,
+)
 
 from mandit.identity import api
 from mandit.identity.api import MAX_BODY_BYTES, timestamp
@@ -51,6 +62,86 @@ def _register_verified_operator(client: TestClient) -> str:
 
 
 # --- Happy path ----------------------------------------------------------------------------
+
+
+def test_register_webcrypto_user_key(client, caller, registry):
+    caller.principal = STRANGER
+    response = client.post("/v1/users/me/keys", json={"public_key": WEBCRYPTO_PUBLIC})
+    assert response.status_code == 201
+    body = response.json()
+    key_id = body["key_id"]
+    assert re.fullmatch(r"ukey_[0-9A-HJKMNP-TV-Z]{26}", key_id)
+    assert body == {
+        "key_id": key_id,
+        "alg": "ES256",
+        "status": "ACTIVE",
+        "created_at": timestamp(registry.clock()),
+    }
+    key = registry.db.user_keys[key_id]
+    assert key.user_id == STRANGER.id
+    assert key.jwk == {name: WEBCRYPTO_PUBLIC[name] for name in ("crv", "kty", "x", "y")}
+    (event,) = registry.db.events
+    assert event.event_type == "USER_KEY_REGISTERED" and event.transaction_id is None
+    assert event.actor == {"type": "USER", "id": STRANGER.id} and event.refs == {
+        "user_id": STRANGER.id
+    }
+    assert event.payload == {
+        "key_id": key_id,
+        "alg": "ES256",
+        "key_thumbprint": "TIOCbnzTEA63LNPbejtuD97SO9LYsi64-VI_G-oq7jg",
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"d": "private-marker"},
+        {"kty": "OKP"},
+        {"crv": "P-384"},
+        {"x": None},
+        {"y": "A" * 43},
+        {"x": WEBCRYPTO_PUBLIC["x"] + "="},
+        {"alg": "ES384"},
+        {"use": "enc"},
+        {"key_ops": ["sign"]},
+        {"ext": "true"},
+    ],
+)
+def test_reject_invalid_user_jwk(client, registry, change):
+    response = client.post("/v1/users/me/keys", json={"public_key": WEBCRYPTO_PUBLIC | change})
+    _error(response, 400, "VALIDATION_ERROR")
+    assert "private-marker" not in response.text
+    assert not registry.db.user_keys and not registry.db.events
+
+
+@pytest.mark.parametrize(
+    "principal,status,code", [(None, 401, "UNAUTHENTICATED"), (SERVICE, 403, "FORBIDDEN")]
+)
+def test_user_key_requires_user_session(client, caller, registry, principal, status, code):
+    caller.principal = principal
+    _error(client.post("/v1/users/me/keys", json={"public_key": WEBCRYPTO_PUBLIC}), status, code)
+    assert not registry.db.user_keys and not registry.db.events
+
+
+def test_user_key_owner_override_corpus(client, caller, registry):
+    path = Path(__file__).resolve().parents[4] / "redteam/corpus/mandate/ATK-MAN-USER-KEY-001.yaml"
+    case = yaml.safe_load(path.read_text(encoding="utf-8"))
+    caller.principal = STRANGER
+    response = client.post(
+        "/v1/users/me/keys", json={"public_key": WEBCRYPTO_PUBLIC, **case["request_fields"]}
+    )
+    _error(response, case["expected"]["status"], case["expected"]["code"])
+    assert not registry.db.user_keys and not registry.db.events
+
+
+def test_user_key_event_failure_rolls_back(client, registry):
+    registry.db.fail_on_emit = True
+    _error(
+        client.post("/v1/users/me/keys", json={"public_key": WEBCRYPTO_PUBLIC}),
+        500,
+        "INTERNAL_ERROR",
+    )
+    assert registry.db.commits == 0 and not registry.db.user_keys and not registry.db.events
 
 
 def test_operator_lifecycle(client, registry):

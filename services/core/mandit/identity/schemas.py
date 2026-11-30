@@ -180,6 +180,21 @@ def synthetic_domain(value: str) -> str:
     return domain
 
 
+@dataclass(frozen=True)
+class UserKeyRecord:
+    key_id: str
+    user_id: str
+    jwk: dict[str, str]
+    created_at: datetime
+    alg: Literal["ES256"] = "ES256"
+    status: Literal["ACTIVE"] = "ACTIVE"
+
+
+class UserKeyRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    public_key: dict[str, Any]
+
+
 class OperatorRegistration(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 

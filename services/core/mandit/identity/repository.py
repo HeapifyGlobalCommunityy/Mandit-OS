@@ -16,7 +16,14 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, Operation
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .events import EventSink
-from .models import AgentChallengeRow, AgentCredentialRow, AgentKeyRow, AgentRow, OperatorRow
+from .models import (
+    AgentChallengeRow,
+    AgentCredentialRow,
+    AgentKeyRow,
+    AgentRow,
+    OperatorRow,
+    UserKeyRow,
+)
 from .schemas import (
     AgentKeyRecord,
     AgentKeyStatus,
@@ -28,6 +35,7 @@ from .schemas import (
     IdentityError,
     OperatorRecord,
     OperatorStatus,
+    UserKeyRecord,
 )
 
 LockMode = Literal["share", "update"] | None
@@ -36,6 +44,8 @@ UNIQUE_VIOLATION = "23505"
 
 
 class RegistrationStore(Protocol):
+    async def add_user_key(self, key: UserKeyRecord) -> None: ...
+
     async def add_operator(self, operator: OperatorRecord) -> None: ...
 
     async def get_operator(
@@ -142,6 +152,19 @@ def _key(row: AgentKeyRow) -> AgentKeyRecord:
 class SqlRegistrationStore:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def add_user_key(self, key: UserKeyRecord) -> None:
+        self._session.add(
+            UserKeyRow(
+                key_id=key.key_id,
+                user_id=key.user_id,
+                jwk=key.jwk,
+                created_at=key.created_at,
+                alg=key.alg,
+                status=key.status,
+            )
+        )
+        await self._session.flush()
 
     async def add_operator(self, operator: OperatorRecord) -> None:
         self._session.add(OperatorRow(**operator.__dict__))

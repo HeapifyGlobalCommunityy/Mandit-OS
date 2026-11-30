@@ -430,6 +430,12 @@ On revocation:
 
 `GET /v1/revocations?since=2026-11-23T00:00:00Z` returns `{"agents": [...], "keys": [...], "as_of": "..."}`.
 
+### 6.7 `POST /v1/users/me/keys` (R7)
+
+Auth: USER. Send `application/json` with one field, `public_key`: the public JWK exported by WebCrypto (`kty: EC`, `crv: P-256`, unpadded 32-byte `x` and `y`). Optional `alg: ES256`, `use: sig`, `key_ops: [verify]` and boolean `ext` are accepted but not persisted. The private signing key stays in the console. The server verifies the point lies on P-256; it cannot attest to how the private key was generated or stored.
+
+The session determines `user_id`; the request cannot nominate an owner. Each successful request creates a new active `ukey_` record, without replacing existing keys, and emits `USER_KEY_REGISTERED` in the same transaction. The response is `201` with `key_id`, `alg`, `status`, and `created_at` (UTC). Invalid bodies or keys return `400 VALIDATION_ERROR`; missing authentication, `401 UNAUTHENTICATED`; non-user callers, `403 FORBIDDEN`; unconfigured or unavailable registry, `503 DEPENDENCY_UNAVAILABLE`.
+
 ## 7. Endpoints: Mandates
 
 ### 7.1 Mandate object (`schemas/mandate.v1.json`)
