@@ -7,14 +7,13 @@
 - ``injection_findings.location`` and ``pattern``: additive finding fields (modules/02 section 7.2).
 
 Revision ID: 0007
-Revises: 0005  (0006 is reserved for grounding checkouts, PR #14: whichever merges second points
-                its down_revision at the other)
+Revises: 0006 (grounding checkouts, PR #14)
 """
 
 from alembic import op
 
 revision = "0007"
-down_revision = "0005"
+down_revision = "0006"
 branch_labels = None
 depends_on = None
 
