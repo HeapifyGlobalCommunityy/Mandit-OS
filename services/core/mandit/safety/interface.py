@@ -35,6 +35,31 @@ class ContentNotFound(LookupError):
 
 
 @dataclass(frozen=True)
+class ScriptChange:
+    """A page script changed a payment-relevant value after it was first set (browser fetch)."""
+
+    kind: Literal["form_target", "payment_frame", "payee", "price_text"]
+    element: str  # tag name, e.g. "form"
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class BrowserObservations:
+    """What the browser worker saw while rendering a page (modules/02 R3).
+
+    ``hidden_marker`` names an attribute the worker set, after scripts ran, on every element whose
+    computed style hides it; the name carries a random nonce per fetch, so a page cannot forge it.
+    ``source_sha256`` is the hash of the bytes the server sent, before any script ran.
+    """
+
+    hidden_marker: str
+    script_changes: tuple[ScriptChange, ...] = ()
+    source_sha256: str = ""
+    blocked_requests: int = 0
+
+
+@dataclass(frozen=True)
 class InspectRequest:
     transaction_id: str
     source_type: SourceType
@@ -42,6 +67,7 @@ class InspectRequest:
     raw: bytes
     mime_type: str
     tool_call_id: str | None = None
+    rendered: BrowserObservations | None = None  # set only by the browser fetcher
 
 
 @dataclass(frozen=True)

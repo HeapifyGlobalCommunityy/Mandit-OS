@@ -254,12 +254,13 @@ class InjectionFirewall:
         mime_type: str = "text/html",
         *,
         disabled: frozenset[str] = frozenset(),
+        hidden_marker: str | None = None,
     ) -> InjectionReport:
         unknown = disabled - set(DETECTORS)
         if unknown:
             raise ValueError(f"unknown detectors: {sorted(unknown)}")
         enabled = self._cfg.enabled - disabled
-        doc = self._segment(raw, mime_type)
+        doc = self._segment(raw, mime_type, hidden_marker)
         segments = [
             s
             for s in doc.segments
@@ -335,10 +336,10 @@ class InjectionFirewall:
         )
 
     @staticmethod
-    def _segment(raw: str, mime_type: str) -> SegmentedDocument:
+    def _segment(raw: str, mime_type: str, hidden_marker: str | None = None) -> SegmentedDocument:
         mime = mime_type.split(";", 1)[0].strip().lower()
         if mime in ("text/html", "application/xhtml+xml"):
-            return segment_html(raw)
+            return segment_html(raw, hidden_marker)
         if mime == "text/plain":
             return segment_text(raw)
         if mime == "application/json":

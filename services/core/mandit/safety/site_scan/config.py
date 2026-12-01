@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
-DEFAULT_CONFIG_PATH = CONFIG_DIR / "site-scan-1.0.0.yaml"
+DEFAULT_CONFIG_PATH = CONFIG_DIR / "site-scan-1.1.0.yaml"
 FIXTURES_DIR = (
     CONFIG_DIR.parent / "fixtures" / "site_scan"
 )  # synthetic registry, reputation, examples

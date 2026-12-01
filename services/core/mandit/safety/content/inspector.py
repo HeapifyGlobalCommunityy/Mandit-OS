@@ -79,12 +79,22 @@ class SafetyServiceImpl:
         text = req.raw.decode("utf-8", errors="replace")
 
         # CPU-bound and potentially slow on hostile input: keep it off the event loop.
+        rendered = req.rendered
         injection: InjectionReport = await asyncio.to_thread(
-            self._fw.scan, text, mime, disabled=disabled_detectors
+            self._fw.scan,
+            text,
+            mime,
+            disabled=disabled_detectors,
+            hidden_marker=rendered.hidden_marker if rendered else None,
         )
         # Checkout-integrity checks need page HTML; other sources still get the domain-level checks.
         html = text if req.source_type == "WEB_PAGE" and mime in HTML_MIME else None
-        site: SiteScanResult = await self._site.scan(req.url, html, disabled=disabled_site)
+        site: SiteScanResult = await self._site.scan(
+            req.url,
+            html,
+            disabled=disabled_site,
+            script_changes=rendered.script_changes if rendered else (),
+        )
 
         content_id = new_id("cnt")
         scan_id = new_id("scn")

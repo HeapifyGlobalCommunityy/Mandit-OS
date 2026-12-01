@@ -390,7 +390,13 @@ class Gateway:
         self, call: Call, source_type: SourceType, url: str, page: FetchedPage
     ) -> ContentReport:
         req = InspectRequest(
-            call.txn.transaction_id, source_type, url, page.body, page.mime_type, call.tool_call_id
+            call.txn.transaction_id,
+            source_type,
+            url,
+            page.body,
+            page.mime_type,
+            call.tool_call_id,
+            rendered=page.rendered,
         )
         try:
             return await self._safety.inspect(
