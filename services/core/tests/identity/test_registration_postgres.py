@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from identity_support import (
     ADMIN,
     ISSUER,
+    WEBCRYPTO_PUBLIC,
     agent_request,
     operator_admin,
     operator_request,
@@ -49,6 +50,7 @@ from mandit.identity.schemas import (
     IdentityError,
     OperatorRegistration,
     TokenRequest,
+    UserKeyRegistration,
 )
 from mandit.identity.service import RegistrationService
 from mandit.identity.status import AgentStatusService, _ReadOnlySink
@@ -158,6 +160,26 @@ def test_models_match_migration():
                 database = await conn.run_sync(columns)
         for name, table in IdentityBase.metadata.tables.items():
             assert {c.name: c.nullable for c in table.columns} == database[name], name
+
+    run(scenario())
+
+
+def test_user_key_registration_persists_public_material_and_event():
+    async def scenario() -> None:
+        async with _database() as engine:
+            request = UserKeyRegistration(public_key=WEBCRYPTO_PUBLIC)
+            record = await _service(engine).register_user_key(ADMIN, request)
+            async with engine.connect() as conn:
+                row = (
+                    await conn.execute(
+                        text(
+                            "SELECT user_id, jwk, status, alg FROM user_keys WHERE key_id = :key_id"
+                        ),
+                        {"key_id": record.key_id},
+                    )
+                ).one()
+            assert tuple(row) == (ADMIN.id, record.jwk, "ACTIVE", "ES256")
+            assert await _events(engine) == ["USER_KEY_REGISTERED"]
 
     run(scenario())
 

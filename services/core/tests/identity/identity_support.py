@@ -33,11 +33,20 @@ from mandit.identity.schemas import (
     IdentityError,
     OperatorRecord,
     Principal,
+    UserKeyRecord,
 )
 from mandit.identity.service import RegistrationService
 
 ADMIN = Principal(kind="USER", id="usr_mandit_admin", mandit_admin=True)
 SERVICE = Principal(kind="SERVICE", id="svc_gateway")
+WEBCRYPTO_PUBLIC = {
+    "kty": "EC",
+    "crv": "P-256",
+    "key_ops": ["verify"],
+    "ext": True,
+    "x": "fr9i5fjTng3qjZDJbw9QYlMHSJFoR0gtM3YgU4GcDY4",
+    "y": "3gp6HAg93QwvZf7A34io3CQmTWf9lP9DRlRL2I1Oj1M",
+}
 STRANGER = Principal(kind="USER", id="usr_stranger", operator_ids=frozenset({"op_OTHER"}))
 
 ALL_SCOPES = [
@@ -111,6 +120,7 @@ class Event:
 class MemoryDatabase:
     def __init__(self) -> None:
         self.operators: dict[str, OperatorRecord] = {}
+        self.user_keys: dict[str, UserKeyRecord] = {}
         self.agents: dict[str, AgentRecord] = {}
         self.keys: dict[str, AgentKeyRecord] = {}
         self.challenges: dict[str, ChallengeRecord] = {}
@@ -158,6 +168,9 @@ class _Store:
 
     async def add_operator(self, operator: OperatorRecord) -> None:
         self._staged["operators"][operator.operator_id] = operator
+
+    async def add_user_key(self, key: UserKeyRecord) -> None:
+        self._staged["user_keys"][key.key_id] = key
 
     async def get_operator(
         self, operator_id: str, *, lock: LockMode = None
@@ -237,6 +250,7 @@ class MemoryUnitOfWork:
         self._committed = False
         self._tables: dict[str, dict[str, Any]] = {
             "operators": {},
+            "user_keys": {},
             "agents": {},
             "keys": {},
             "challenges": {},
