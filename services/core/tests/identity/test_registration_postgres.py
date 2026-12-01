@@ -51,6 +51,7 @@ from mandit.identity.schemas import (
     TokenRequest,
 )
 from mandit.identity.service import RegistrationService
+from mandit.identity.status import AgentStatusService, _ReadOnlySink
 
 URL = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(
@@ -393,5 +394,36 @@ def test_wrong_signature_consumption_is_committed():
                 == 1
             )
             assert await _count(engine, "SELECT count(*) FROM agent_credentials") == 0
+
+    run(scenario())
+
+
+# --- Agent status lookups (get_agent, is_active) ----------------------------------------------
+
+
+def test_agent_status_reads_current_registry_state():
+    async def scenario() -> None:
+        async with _database() as engine:
+            agent_id, key_id, _ = await _registered_agent(_service(engine))
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            status = AgentStatusService(lambda: SqlUnitOfWork(sessions, _ReadOnlySink))
+
+            assert (await status.get_agent(agent_id)).keys[0].key_id == key_id
+            assert await status.is_active(agent_id, key_id) is True
+
+            async def execute(statement: str, **params: str) -> None:
+                async with engine.begin() as conn:
+                    await conn.execute(text(statement), params)
+
+            await execute("UPDATE agent_keys SET status = 'RETIRED' WHERE key_id = :k", k=key_id)
+            assert await status.is_active(agent_id, key_id) is False
+            assert await status.is_active(agent_id) is True
+            await execute("UPDATE operators SET status = 'SUSPENDED'")
+            assert await status.is_active(agent_id) is False
+            await execute("UPDATE operators SET status = 'VERIFIED'")
+            await execute("UPDATE agents SET status = 'REVOKED' WHERE agent_id = :a", a=agent_id)
+            assert await status.is_active(agent_id) is False
+            assert await status.is_active("agt_MISSING") is False
+            assert (await status.get_agent(agent_id)).agent.status == "REVOKED"
 
     run(scenario())
