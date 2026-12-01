@@ -210,3 +210,33 @@ def test_content_record_requires_untrusted_at_construction():
 )
 def test_classify(source_type, url, text, expected):
     assert classify(source_type, url, text) == expected
+
+
+# --- store selection (MANDIT_SAFETY_STORE) -------------------------------------------------------
+
+
+def test_memory_store_is_the_default(monkeypatch):
+    from mandit.safety.service import build_content_store
+
+    monkeypatch.delenv("MANDIT_SAFETY_STORE", raising=False)
+    assert isinstance(build_content_store(), InMemoryContentStore)
+
+
+@pytest.mark.parametrize(
+    "value, env, message",
+    [("sqlite", {}, "must be 'memory' or 'postgres'"), ("postgres", {}, "needs DATABASE_URL")],
+)
+def test_store_selection_fails_closed(monkeypatch, value, env, message):
+    from mandit.safety.service import build_content_store
+
+    monkeypatch.setenv("MANDIT_SAFETY_STORE", value)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match=message):
+        build_content_store()
+
+
+def test_in_memory_store_leaves_events_to_the_sink():
+    svc, store, events = _service()
+    assert store.writes_events is False
+    _inspect(svc, f"https://{FAKE}/p/laptop-x", HOSTILE)
+    assert len(events.events) == 3
