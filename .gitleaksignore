@@ -5,4 +5,7 @@ cd978c3e64c6a44551643d026f1c7e025b7326be:services/core/mandit/common/crypto.py:g
 93bed593619a88c0607979a202b7803bd7082816:services/core/mandit/common/crypto.py:generic-api-key:126
 9cf7ab5b9e1e1f02a0ae6ddff30c29b426741a42:services/core/mandit/tokens/service.py:generic-api-key:154
 9cf7ab5b9e1e1f02a0ae6ddff30c29b426741a42:services/mock-psp/mock_psp/crypto.py:generic-api-key:24
-
+# False positive: Gitleaks matched the type name on the former KyaIssuer signing field.
+b04a2f76151ed7c35e5242789360a1b75da30105:services/core/mandit/identity/credentials.py:generic-api-key:72
+# Verified SHA-256 thumbprint of the synthetic public P-256 fixture (not key material).
+ec3d81564ec4cb7415526f4c76d3464a9c4e279a:services/core/tests/identity/test_registration_api.py:generic-api-key:91

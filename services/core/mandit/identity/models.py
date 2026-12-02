@@ -1,8 +1,7 @@
 """SQLAlchemy mappings of the identity registry tables created by migration 0001.
 
 The migration is the source of truth for the schema; these classes only map onto it, and
-tests/identity/test_registration_postgres.py checks that they still agree. Mappings for
-agent_challenges and agent_credentials arrive with the challenge and token branch.
+tests/identity/test_registration_postgres.py checks that they still agree.
 """
 
 from datetime import datetime
@@ -16,6 +15,17 @@ from sqlalchemy.types import DateTime
 
 class IdentityBase(DeclarativeBase):
     type_annotation_map = {datetime: DateTime(timezone=True), str: Text()}
+
+
+class UserKeyRow(IdentityBase):
+    __tablename__ = "user_keys"
+
+    key_id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str]
+    alg: Mapped[str]
+    jwk: Mapped[dict[str, str]] = mapped_column(JSONB)
+    status: Mapped[str]
+    created_at: Mapped[datetime]
 
 
 class OperatorRow(IdentityBase):
@@ -55,3 +65,24 @@ class AgentKeyRow(IdentityBase):
     status: Mapped[str]
     created_at: Mapped[datetime]
     retired_at: Mapped[datetime | None]
+
+
+class AgentChallengeRow(IdentityBase):
+    __tablename__ = "agent_challenges"
+
+    challenge_id: Mapped[str] = mapped_column(primary_key=True)
+    agent_id: Mapped[str]
+    key_id: Mapped[str]
+    nonce: Mapped[str]
+    expires_at: Mapped[datetime]
+    consumed_at: Mapped[datetime | None]
+
+
+class AgentCredentialRow(IdentityBase):
+    __tablename__ = "agent_credentials"
+
+    jti: Mapped[str] = mapped_column(primary_key=True)
+    agent_id: Mapped[str]
+    key_id: Mapped[str]
+    issued_at: Mapped[datetime]
+    expires_at: Mapped[datetime]

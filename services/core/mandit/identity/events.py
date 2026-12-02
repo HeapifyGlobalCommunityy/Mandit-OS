@@ -1,4 +1,4 @@
-"""Ledger events produced by identity registration (modules/05 section 12).
+"""Ledger events produced by identity registration and credential issuance (modules/05 §12).
 
 The identity module emits events through an `EventSink` bound to the caller's database session,
 so an event commits atomically with the registry write it describes (REFERENCE 7.7). The sink
@@ -12,8 +12,10 @@ from typing import Any, Literal, Protocol, TypedDict
 PRODUCER = "identity"
 
 OPERATOR_REGISTERED = "OPERATOR_REGISTERED"
+USER_KEY_REGISTERED = "USER_KEY_REGISTERED"
 OPERATOR_VERIFIED = "OPERATOR_VERIFIED"
 AGENT_REGISTERED = "AGENT_REGISTERED"
+AGENT_CREDENTIAL_ISSUED = "AGENT_CREDENTIAL_ISSUED"
 
 
 class Actor(TypedDict):

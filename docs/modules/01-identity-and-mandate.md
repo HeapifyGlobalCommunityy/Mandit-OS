@@ -35,6 +35,9 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 
 ```python
 # services/core/mandit/identity/interface.py
+def build_authenticator():
+    """Construct a request verifier for one worker using Identity-owned stores."""
+
 class IdentityService[RequestT, AgentT](Protocol):
     async def verify_request(self, request: RequestT) -> AgentContext:
         """Verify KYA JWT + RFC 9421 signature + nonce + timestamp + digest.
@@ -55,6 +58,14 @@ class AgentContext:
 ```
 
 `RequestT` and `AgentT` are type parameters because the HTTP framework request type and the agent registry record do not exist yet. The integration layer binds them (for example `IdentityService[starlette.requests.Request, Agent]`). Method names, arguments, return types and error behaviour are as specified above. `AgentContext` and `IdentityError` are published in `identity/schemas.py`; consumers should import them from there rather than keep local copies.
+
+`verify_request` is implemented by `RequestAuthenticator` (`build_authenticator()`), and `get_agent` and `is_active` by `AgentStatusService` (`build_agent_status()`), all exported from `identity/interface.py`. For `AgentStatusService`, `AgentT` is `AgentView`: the agent record and all its keys, public JWK members only.
+
+| Method | Behaviour |
+|---|---|
+| `get_agent(agent_id)` | Returns the agent in any status. Unknown or malformed ID: `IdentityError("NOT_FOUND")` |
+| `is_active(agent_id, key_id=None)` | `True` only if the agent is `ACTIVE`, its operator is `VERIFIED` and, if `key_id` is given, the key belongs to the agent and is `ACTIVE` (the status checks of §5.3 step 5). Unknown or malformed IDs return `False` |
+| Both | Read the registry on every call (no cache). An unreadable registry raises `IdentityError("DEPENDENCY_UNAVAILABLE")`; neither method answers without reading current state |
 
 ```python
 # services/core/mandit/mandates/interface.py
@@ -352,6 +363,12 @@ Response `200`:
 
 A challenge expires after 60 seconds and can be used once.
 
+The nonce is 32 random bytes encoded as base64url (43 characters). The route is PUBLIC; the agent, its operator and the key must all be usable when the challenge is issued.
+
+Errors: `VALIDATION_ERROR` (400), `NOT_FOUND` (404, the agent does not exist or `key_id` is not one of its keys), `AGENT_REVOKED` (403), `OPERATOR_NOT_VERIFIED` (403), `KEY_NOT_ACTIVE` (403), `RATE_LIMITED` (429, the key already has 5 open challenges, that is unconsumed and unexpired).
+
+No ledger event: a challenge grants nothing until it is exchanged.
+
 ### 6.4 `POST /v1/agents/{agent_id}/token`
 
 Request:
@@ -375,9 +392,19 @@ Response `200`:
 }
 ```
 
-Errors: `CHALLENGE_INVALID` (401), `AGENT_REVOKED` (403), `KEY_NOT_ACTIVE` (403).
+Errors: `CHALLENGE_INVALID` (401), `AGENT_REVOKED` (403), `KEY_NOT_ACTIVE` (403), `OPERATOR_NOT_VERIFIED` (403), `VALIDATION_ERROR` (400).
 
 Event: `AGENT_CREDENTIAL_ISSUED`.
+
+Rules:
+
+1. **One attempt per challenge.** The challenge is consumed first, by one conditional update that matches the challenge ID, the agent ID in the path, the `key_id`, no earlier consumption, and `expires_at > now`. Every later outcome, including a wrong signature, keeps it consumed. A request whose agent or `key_id` does not match leaves the challenge unconsumed, so only a caller holding the right identifiers can spend it.
+2. **One error for every challenge failure.** An unknown, expired, used, mismatched or wrongly signed challenge, and a malformed agent ID, all return the same `CHALLENGE_INVALID` and message.
+3. **Signature before status.** The signature is verified against the registered key first. Only then are the agent (`AGENT_REVOKED`), operator (`OPERATOR_NOT_VERIFIED`) and key (`KEY_NOT_ACTIVE`) re-checked, because any of them may have changed since the challenge was issued.
+4. **Claims come from the registry.** `sub`, `op`, `scope` and `cnf.jkt` are read from the agent and key rows; the request supplies none of them.
+5. **Atomic.** The `agent_credentials` row (`jti`, `issued_at`, `expires_at` equal to the signed claims), the challenge consumption and `AGENT_CREDENTIAL_ISSUED` commit together. If the ledger write fails, nothing is issued and the challenge stays usable.
+6. **Issuer key from configuration.** The Mandit KYA key is the base64url 32-byte Ed25519 seed in `MANDIT_KYA_SIGNING_KEY`, with `kid` from `MANDIT_KYA_KEY_ID` (default `mandit-kya-2026-11`). Without it the route returns `503 DEPENDENCY_UNAVAILABLE`; no key is generated.
+7. Both routes send `Cache-Control: no-store`.
 
 ### 6.5 Key rotation and revocation
 
@@ -410,6 +437,12 @@ On revocation:
 ```
 
 `GET /v1/revocations?since=2026-11-23T00:00:00Z` returns `{"agents": [...], "keys": [...], "as_of": "..."}`.
+
+### 6.7 `POST /v1/users/me/keys` (R7)
+
+Auth: USER. Send `application/json` with one field, `public_key`: the public JWK exported by WebCrypto (`kty: EC`, `crv: P-256`, unpadded 32-byte `x` and `y`). Optional `alg: ES256`, `use: sig`, `key_ops: [verify]` and boolean `ext` are accepted but not persisted. The private signing key stays in the console. The server verifies the point lies on P-256; it cannot attest to how the private key was generated or stored.
+
+The session determines `user_id`; the request cannot nominate an owner. Each successful request creates a new active `ukey_` record, without replacing existing keys, and emits `USER_KEY_REGISTERED` in the same transaction. The response is `201` with `key_id`, `alg`, `status`, and `created_at` (UTC). Invalid bodies or keys return `400 VALIDATION_ERROR`; missing authentication, `401 UNAUTHENTICATED`; non-user callers, `403 FORBIDDEN`; unconfigured or unavailable registry, `503 DEPENDENCY_UNAVAILABLE`.
 
 ## 7. Endpoints: Mandates
 

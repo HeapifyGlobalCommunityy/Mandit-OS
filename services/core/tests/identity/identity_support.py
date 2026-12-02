@@ -19,6 +19,8 @@ from typing import Any, Self
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from mandit.identity.challenge import challenge_message
+from mandit.identity.credentials import CredentialService, KyaIssuer
 from mandit.identity.events import Actor
 from mandit.identity.keys import base64url
 from mandit.identity.repository import LockMode
@@ -26,14 +28,25 @@ from mandit.identity.schemas import (
     AgentKeyRecord,
     AgentRecord,
     AgentView,
+    ChallengeRecord,
+    CredentialRecord,
     IdentityError,
     OperatorRecord,
     Principal,
+    UserKeyRecord,
 )
 from mandit.identity.service import RegistrationService
 
 ADMIN = Principal(kind="USER", id="usr_mandit_admin", mandit_admin=True)
 SERVICE = Principal(kind="SERVICE", id="svc_gateway")
+WEBCRYPTO_PUBLIC = {
+    "kty": "EC",
+    "crv": "P-256",
+    "key_ops": ["verify"],
+    "ext": True,
+    "x": "fr9i5fjTng3qjZDJbw9QYlMHSJFoR0gtM3YgU4GcDY4",
+    "y": "3gp6HAg93QwvZf7A34io3CQmTWf9lP9DRlRL2I1Oj1M",
+}
 STRANGER = Principal(kind="USER", id="usr_stranger", operator_ids=frozenset({"op_OTHER"}))
 
 ALL_SCOPES = [
@@ -107,8 +120,11 @@ class Event:
 class MemoryDatabase:
     def __init__(self) -> None:
         self.operators: dict[str, OperatorRecord] = {}
+        self.user_keys: dict[str, UserKeyRecord] = {}
         self.agents: dict[str, AgentRecord] = {}
         self.keys: dict[str, AgentKeyRecord] = {}
+        self.challenges: dict[str, ChallengeRecord] = {}
+        self.credentials: dict[str, CredentialRecord] = {}
         self.events: list[Event] = []
         self.commits = 0
         self.locks: list[tuple[str, LockMode]] = []
@@ -137,15 +153,24 @@ class _Sink:
 
 
 class _Store:
-    def __init__(self, db: MemoryDatabase, staged: dict[str, dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        db: MemoryDatabase,
+        staged: dict[str, dict[str, Any]],
+        undo: dict[str, ChallengeRecord],
+    ) -> None:
         self._db = db
         self._staged = staged
+        self._undo = undo
 
     def _view(self, table: str) -> dict[str, Any]:
         return {**getattr(self._db, table), **self._staged[table]}
 
     async def add_operator(self, operator: OperatorRecord) -> None:
         self._staged["operators"][operator.operator_id] = operator
+
+    async def add_user_key(self, key: UserKeyRecord) -> None:
+        self._staged["user_keys"][key.key_id] = key
 
     async def get_operator(
         self, operator_id: str, *, lock: LockMode = None
@@ -173,15 +198,67 @@ class _Store:
         )
         return AgentView(agent, tuple(keys))
 
+    async def get_agent_key(
+        self, agent_id: str, key_id: str, *, lock: LockMode = None
+    ) -> tuple[AgentRecord, AgentKeyRecord] | None:
+        self._db.locks.append((key_id, lock))
+        agent = self._view("agents").get(agent_id)
+        key = self._view("keys").get(key_id)
+        if agent is None or key is None or key.agent_id != agent_id:
+            return None
+        return agent, key
+
+    async def count_open_challenges(self, key_id: str, now: datetime) -> int:
+        return sum(
+            1
+            for c in self._view("challenges").values()
+            if c.key_id == key_id and c.consumed_at is None and c.expires_at > now
+        )
+
+    async def add_challenge(self, challenge: ChallengeRecord) -> None:
+        self._staged["challenges"][challenge.challenge_id] = challenge
+
+    async def consume_challenge(
+        self, challenge_id: str, *, agent_id: str, key_id: str, now: datetime
+    ) -> ChallengeRecord | None:
+        # No await between the check and the write, so this is atomic on the event loop. Like
+        # the row lock in PostgreSQL, a consumption is visible to other units of work at once.
+        challenge = self._view("challenges").get(challenge_id)
+        if (
+            challenge is None
+            or challenge.agent_id != agent_id
+            or challenge.key_id != key_id
+            or challenge.consumed_at is not None
+            or challenge.expires_at <= now
+        ):
+            return None
+        consumed = dataclasses.replace(challenge, consumed_at=now)
+        self._db.challenges[challenge_id] = consumed
+        self._staged["challenges"].pop(challenge_id, None)
+        self._undo.setdefault(challenge_id, challenge)  # restored if the unit of work rolls back
+        return consumed
+
+    async def add_credential(self, credential: CredentialRecord) -> None:
+        self._staged["credentials"][credential.jti] = credential
+
 
 class MemoryUnitOfWork:
     def __init__(self, db: MemoryDatabase) -> None:
         self._db = db
 
     async def __aenter__(self) -> Self:
-        self._tables: dict[str, dict[str, Any]] = {"operators": {}, "agents": {}, "keys": {}}
+        self._committed = False
+        self._tables: dict[str, dict[str, Any]] = {
+            "operators": {},
+            "user_keys": {},
+            "agents": {},
+            "keys": {},
+            "challenges": {},
+            "credentials": {},
+        }
         self._events: list[Event] = []
-        self.store = _Store(self._db, self._tables)
+        self._undo: dict[str, ChallengeRecord] = {}
+        self.store = _Store(self._db, self._tables, self._undo)
         self.events = _Sink(self._events, self._db)
         return self
 
@@ -190,6 +267,7 @@ class MemoryUnitOfWork:
             getattr(self._db, table).update(rows)
         self._db.events.extend(self._events)
         self._db.commits += 1
+        self._committed = True
 
     async def __aexit__(
         self,
@@ -197,7 +275,23 @@ class MemoryUnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        return None
+        if not self._committed:
+            # Roll back the challenge consumptions that were made visible immediately.
+            self._db.challenges.update(self._undo)
+
+
+ISSUER = KyaIssuer(kid="mandit-kya-test", signer=Ed25519PrivateKey.generate())
+
+
+class Nonces:
+    """Deterministic, distinct nonces so tests can sign a challenge they did not read back."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def __call__(self) -> str:
+        self.count += 1
+        return f"nonce{self.count:04d}"
 
 
 @dataclasses.dataclass
@@ -205,6 +299,7 @@ class Registry:
     db: MemoryDatabase
     clock: FixedClock
     service: RegistrationService
+    credentials: CredentialService
 
     def operator(self, *, status: str = "VERIFIED") -> OperatorRecord:
         """Insert an operator directly, bypassing the service, in the given status."""
@@ -223,9 +318,44 @@ class Registry:
     def event_types(self) -> list[str]:
         return [e.event_type for e in self.db.events]
 
+    def agent(
+        self, *, operator_id: str | None = None, signer: Ed25519PrivateKey | None = None
+    ) -> tuple[AgentRecord, AgentKeyRecord, Ed25519PrivateKey]:
+        """Register an agent through the service; returns its record, key and private key."""
+        from mandit.identity.schemas import AgentRegistration
+
+        signer = signer or Ed25519PrivateKey.generate()
+        operator_id = operator_id or self.operator().operator_id
+        request = AgentRegistration.model_validate(
+            agent_request(operator_id, public_key=public_jwk(signer))
+        )
+        view = run(self.service.register_agent(ADMIN, request))
+        return view.agent, view.keys[0], signer
+
+    def set_agent(self, agent_id: str, **changes: Any) -> None:
+        self.db.agents[agent_id] = dataclasses.replace(self.db.agents[agent_id], **changes)
+
+    def set_key(self, key_id: str, **changes: Any) -> None:
+        self.db.keys[key_id] = dataclasses.replace(self.db.keys[key_id], **changes)
+
+    def set_operator(self, operator_id: str, **changes: Any) -> None:
+        self.db.operators[operator_id] = dataclasses.replace(
+            self.db.operators[operator_id], **changes
+        )
+
+
+def sign_challenge(signer: Ed25519PrivateKey, challenge: ChallengeRecord) -> str:
+    """What a genuine agent runtime does with a challenge (modules/01 section 6.4)."""
+    return base64url(signer.sign(challenge_message(challenge.nonce, challenge.agent_id)))
+
 
 def make_registry() -> Registry:
     db = MemoryDatabase()
     clock = FixedClock()
     unit_of_work: Callable[[], MemoryUnitOfWork] = lambda: MemoryUnitOfWork(db)  # noqa: E731
-    return Registry(db, clock, RegistrationService(unit_of_work, clock=clock))
+    return Registry(
+        db,
+        clock,
+        RegistrationService(unit_of_work, clock=clock),
+        CredentialService(unit_of_work, ISSUER, clock=clock, nonce=Nonces()),
+    )

@@ -17,15 +17,15 @@ Legend: **Done**, **Partial**, **Not started**.
 
 | # | Responsibility | Status | Notes |
 |---|---|---|---|
-| R1 | MCP server and REST mirror | Not started | Tool Gateway (§5) |
-| R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | Not started | Needs Team 1 middleware |
-| R3 | Content fetching (merchant APIs, Playwright worker) | Not started | Week 5 |
+| R1 | MCP server and REST mirror | **Done** | `POST /mcp` (JSON responses, no SSE) and `POST /v1/gateway/tools/{tool}` |
+| R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | **Partial** | Signed identity requests verified; fixture mandates and in-memory rate limits remain |
+| R3 | Content fetching (merchant APIs, Playwright worker) | **Partial** | Merchant API client and guarded static fetch; no Playwright worker |
 | R4 | Content records: source, hash, timestamp, `UNTRUSTED` label | **Partial** | Done in memory; DB store over migration 0002 pending |
 | R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 8 of 10 signals. `SUSPICIOUS_SCRIPT`, `DRIP_PRICING` need Playwright |
 | R6 | Injection scan: hidden text, zero-width, comments, AI-addressed, payment overrides | **Done** | All 7 technique codes, plus authority claims and concealment |
 | R7 | Content classification | **Done** | Heuristic: product, checkout, policy, review, search, other |
-| R8 | Untrusted wrapping of tool responses | **Partial** | `ContentRecord.provenance()` builds the block; the gateway must attach it |
-| R9 | `purchase.*` orchestration | Not started | Needs Teams 3 and 4 interfaces |
+| R8 | Untrusted wrapping of tool responses | **Done** | Every tool response carries `provenance.trust: UNTRUSTED` |
+| R9 | `purchase.*` orchestration | **Partial** | Implemented against ports; Team 3 and 4 adapters not wired (503) |
 | R10 | Aggregated risk API for Teams 3 and 4 | **Done** | `get_risk()` and `GET /v1/safety/risk` |
 | R11 | Detector on/off switches for ablation | **Done** | `X-Mandit-Ablation`, test and demo profiles only |
 
@@ -38,7 +38,7 @@ Legend: **Done**, **Partial**, **Not started**.
 | Hidden text never appears in `visible_text` | G3 | **Done**: property test, 40 random pages |
 | `trust_label` can never be anything but `UNTRUSTED` | G2 | **Done** in code; DB constraint already in migration 0002 |
 | Ablation header refused in `cloud` | G3 | **Done** |
-| Tool scope, extra-argument and egress tests | G2 | Not started (gateway) |
+| Tool scope, extra-argument and egress tests | G2 | **Done**: every tool, `tests/gateway/` |
 | Gateway p95 overhead ≤ 50 ms | G5 | Not started |
 
 ### Security fixes made during review
