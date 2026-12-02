@@ -43,3 +43,6 @@ redteam/reports/*
 *.swp
 .DS_Store
 Thumbs.db
+
+# Live demo recordings (apps/demo-agent)
+apps/demo-agent/runs/
