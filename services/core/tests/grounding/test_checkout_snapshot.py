@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -41,10 +41,8 @@ from mandit.grounding.schemas import (
     MerchantSuspendedError,
 )
 
-T = TypeVar("T")
 
-
-def _run(coro: Coroutine[Any, Any, T]) -> T:
+def _run[T](coro: Coroutine[Any, Any, T]) -> T:
     return asyncio.run(coro)
 
 
@@ -443,9 +441,7 @@ def test_checkout_snapshot_http_endpoints(db_session, directory):
     assert get_resp.status_code == 200
     assert get_resp.json()["snapshot_id"] == created["snapshot_id"]
 
-    refetch_resp = client.post(
-        f"/v1/checkouts/snapshots/{initial_payload['checkout_id']}/refetch"
-    )
+    refetch_resp = client.post(f"/v1/checkouts/snapshots/{initial_payload['checkout_id']}/refetch")
     assert refetch_resp.status_code == 200
     assert refetch_resp.json()["snapshot_id"] != created["snapshot_id"]
 
