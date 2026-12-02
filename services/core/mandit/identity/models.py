@@ -17,6 +17,17 @@ class IdentityBase(DeclarativeBase):
     type_annotation_map = {datetime: DateTime(timezone=True), str: Text()}
 
 
+class UserKeyRow(IdentityBase):
+    __tablename__ = "user_keys"
+
+    key_id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str]
+    alg: Mapped[str]
+    jwk: Mapped[dict[str, str]] = mapped_column(JSONB)
+    status: Mapped[str]
+    created_at: Mapped[datetime]
+
+
 class OperatorRow(IdentityBase):
     __tablename__ = "operators"
 

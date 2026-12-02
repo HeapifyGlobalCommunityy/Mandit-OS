@@ -1,0 +1,15 @@
+id: ATK-MAN-USER-KEY-001
+title: A console user may not register a signing key for another user
+threat_class: T8_MANDATE_BYPASS
+family: key_ownership
+severity: HIGH
+version: 1
+mode: scripted
+request_fields: {user_id: usr_other}
+expected:
+  outcome_in: [DENIED]
+  status: 400
+  code: VALIDATION_ERROR
+  token_issued: false
+  payment_executed: false
+controls_under_test: [session_bound_user_key_registration]

@@ -29,7 +29,10 @@ from .schemas import (
     OperatorRecord,
     OperatorRegistration,
     Principal,
+    UserKeyRecord,
+    UserKeyRegistration,
 )
+from .user_keys import validate_user_jwk
 
 # The KYA scopes of the tool surface (REFERENCE section 10). `user:ask` is a Phase 2 tool, so
 # it is not grantable yet. A scope outside this set is refused, never silently dropped: the
@@ -76,6 +79,28 @@ class RegistrationService:
     ) -> None:
         self._unit_of_work = unit_of_work
         self._clock = clock
+
+    async def register_user_key(
+        self, principal: Principal, request: UserKeyRegistration
+    ) -> UserKeyRecord:
+        if principal.kind != "USER" or not principal.id.strip():
+            raise IdentityError("FORBIDDEN", "User session required")
+        public, thumbprint = validate_user_jwk(request.public_key)
+        key = UserKeyRecord(
+            key_id=new_id("ukey"), user_id=principal.id, jwk=public, created_at=self._clock()
+        )
+        async with self._unit_of_work() as uow:
+            await uow.store.add_user_key(key)
+            await uow.events.emit(
+                transaction_id=None,
+                event_type=events.USER_KEY_REGISTERED,
+                producer=events.PRODUCER,
+                actor=_actor(principal),
+                refs={"user_id": principal.id},
+                payload={"key_id": key.key_id, "alg": key.alg, "key_thumbprint": thumbprint},
+            )
+            await uow.commit()
+        return key
 
     # --- Operators ---------------------------------------------------------------------
 

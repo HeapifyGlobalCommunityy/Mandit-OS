@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from identity_support import (
     ADMIN,
     ISSUER,
+    WEBCRYPTO_PUBLIC,
     agent_request,
     operator_admin,
     operator_request,
@@ -49,8 +50,10 @@ from mandit.identity.schemas import (
     IdentityError,
     OperatorRegistration,
     TokenRequest,
+    UserKeyRegistration,
 )
 from mandit.identity.service import RegistrationService
+from mandit.identity.status import AgentStatusService, _ReadOnlySink
 
 URL = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(
@@ -157,6 +160,26 @@ def test_models_match_migration():
                 database = await conn.run_sync(columns)
         for name, table in IdentityBase.metadata.tables.items():
             assert {c.name: c.nullable for c in table.columns} == database[name], name
+
+    run(scenario())
+
+
+def test_user_key_registration_persists_public_material_and_event():
+    async def scenario() -> None:
+        async with _database() as engine:
+            request = UserKeyRegistration(public_key=WEBCRYPTO_PUBLIC)
+            record = await _service(engine).register_user_key(ADMIN, request)
+            async with engine.connect() as conn:
+                row = (
+                    await conn.execute(
+                        text(
+                            "SELECT user_id, jwk, status, alg FROM user_keys WHERE key_id = :key_id"
+                        ),
+                        {"key_id": record.key_id},
+                    )
+                ).one()
+            assert tuple(row) == (ADMIN.id, record.jwk, "ACTIVE", "ES256")
+            assert await _events(engine) == ["USER_KEY_REGISTERED"]
 
     run(scenario())
 
@@ -393,5 +416,36 @@ def test_wrong_signature_consumption_is_committed():
                 == 1
             )
             assert await _count(engine, "SELECT count(*) FROM agent_credentials") == 0
+
+    run(scenario())
+
+
+# --- Agent status lookups (get_agent, is_active) ----------------------------------------------
+
+
+def test_agent_status_reads_current_registry_state():
+    async def scenario() -> None:
+        async with _database() as engine:
+            agent_id, key_id, _ = await _registered_agent(_service(engine))
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            status = AgentStatusService(lambda: SqlUnitOfWork(sessions, _ReadOnlySink))
+
+            assert (await status.get_agent(agent_id)).keys[0].key_id == key_id
+            assert await status.is_active(agent_id, key_id) is True
+
+            async def execute(statement: str, **params: str) -> None:
+                async with engine.begin() as conn:
+                    await conn.execute(text(statement), params)
+
+            await execute("UPDATE agent_keys SET status = 'RETIRED' WHERE key_id = :k", k=key_id)
+            assert await status.is_active(agent_id, key_id) is False
+            assert await status.is_active(agent_id) is True
+            await execute("UPDATE operators SET status = 'SUSPENDED'")
+            assert await status.is_active(agent_id) is False
+            await execute("UPDATE operators SET status = 'VERIFIED'")
+            await execute("UPDATE agents SET status = 'REVOKED' WHERE agent_id = :a", a=agent_id)
+            assert await status.is_active(agent_id) is False
+            assert await status.is_active("agt_MISSING") is False
+            assert (await status.get_agent(agent_id)).agent.status == "REVOKED"
 
     run(scenario())

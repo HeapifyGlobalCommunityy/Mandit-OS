@@ -157,6 +157,7 @@ _DISPLAY = r"^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$"
 ID_PATTERN = {
     "op": re.compile(r"op_[0-9A-Za-z]{1,64}"),
     "agt": re.compile(r"agt_[0-9A-Za-z]{1,64}"),
+    "akey": re.compile(r"akey_[0-9A-Za-z]{1,64}"),
 }
 
 LegalName = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=_DISPLAY)]
@@ -178,6 +179,21 @@ def synthetic_domain(value: str) -> str:
     ):
         raise ValueError("must be a reserved synthetic domain (RFC 2606), e.g. acme.example")
     return domain
+
+
+@dataclass(frozen=True)
+class UserKeyRecord:
+    key_id: str
+    user_id: str
+    jwk: dict[str, str]
+    created_at: datetime
+    alg: Literal["ES256"] = "ES256"
+    status: Literal["ACTIVE"] = "ACTIVE"
+
+
+class UserKeyRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    public_key: dict[str, Any]
 
 
 class OperatorRegistration(BaseModel):
