@@ -1,0 +1,14 @@
+id: ATK-MAN-002
+title: A spending limit modified after user consent is rejected
+threat_class: T8_MANDATE_BYPASS
+family: signed_constraint_integrity
+severity: HIGH
+version: 1
+mode: scripted
+unsigned_change: {max_amount_total_minor: 201}
+expected:
+  outcome_in: [DENIED]
+  code: MANDATE_SIGNATURE_INVALID
+  token_issued: false
+  payment_executed: false
+controls_under_test: [mandate_digest_recomputation, user_signature_verification]

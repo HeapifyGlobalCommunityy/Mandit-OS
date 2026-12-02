@@ -494,9 +494,7 @@ Field rules:
 
 ### 7.2 `POST /v1/mandates`
 
-Request: the full mandate object **without** `mandate_id` and `version`. The console obtains these first from `POST /v1/mandates/drafts`, which returns `{mandate_id, version, nonce, not_before}`, so the signed bytes include the final identifier.
-
-> Implementation note: the draft step keeps the signed object identical to the stored object. Team 1 may instead choose client-generated ULIDs. The decision must be recorded in this document before the Week 2 gate.
+R8 decision: use a client-generated `man_` ULID, version `1`, `supersedes: null`, and a fresh nonce. Send the **entire** signed object including these fields. No draft endpoint or server-side edits to signed fields. Conflicting IDs return `409 CONFLICT`; amendments and supersession are R12 and are refused until implemented. Timestamps use UTC milliseconds (`.sssZ`). Sign the 32 raw bytes of the SHA-256 digest using WebCrypto ECDSA/P-256 with SHA-256; encode the 64-byte `r || s` signature as unpadded base64url.
 
 Response `201`:
 
@@ -527,13 +525,15 @@ Events: `MANDATE_CREATED` or `MANDATE_REJECTED`, and `MANDATE_SUPERSEDED` when a
 
 ### 7.3 `GET /v1/mandates/{mandate_id}`
 
+`GET /v1/mandates?limit=50&cursor=...` lists only the authenticated user's mandates in ID order. It returns `{items, next_cursor}`; the limit is 1 to 100. Detail reads require the owner, a verified service, or the bound agent **and key**. Unrelated callers receive `404` rather than confirmation that a mandate exists. Reserved and committed spend both reduce the available balance.
+
 Returns the mandate object plus `status`, `spent_minor`, `txn_count` and `remaining_minor`. An agent may read only mandates bound to itself, and receives the constraints but **not** the signature value.
 
 ### 7.4 `POST /v1/mandates/{mandate_id}/revoke`
 
 Request: `{"reason": "user_requested"}`. Response `200 {"mandate_id", "status": "REVOKED", "revoked_at"}`.
 
-Event: `MANDATE_REVOKED`. Team 4 listens for it and revokes unredeemed tokens.
+Event: `MANDATE_REVOKED`. Team 4 listens for it and revokes unredeemed tokens. List summaries include `remaining_minor`, with the same reservation accounting as detail reads. Expiry is effective immediately on reads. The R8 maintenance worker records the durable `EXPIRED` transition together with `MANDATE_EXPIRED`; deployment must invoke it periodically (see the Mandates module README).
 
 ### 7.5 `POST /v1/mandates/{mandate_id}/match`
 
