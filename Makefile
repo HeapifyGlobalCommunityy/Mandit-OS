@@ -21,7 +21,7 @@ install:
 	$(PYTHON) -m pip install -r requirements-dev.txt
 
 browser:
-	$(PYTHON) -m playwright install chromium
+	$(PYTHON) -m playwright install $(BROWSER_FLAGS) chromium
 
 lint:
 	$(PYTHON) -m ruff check $(PY_SRC)

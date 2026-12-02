@@ -1,7 +1,8 @@
 """BrowserPageFetcher against a real headless Chromium (modules/02 R3).
 
-Skipped when no browser can be launched. Locally: ``python -m playwright install chromium``, or set
-MANDIT_BROWSER_CHANNEL=chrome to use an installed Chrome.
+Skipped when no browser can be launched. Locally: ``make browser``, or set
+MANDIT_BROWSER_CHANNEL=chrome to use an installed Chrome. CI sets MANDIT_REQUIRE_BROWSER=1, which
+turns the skip into a failure.
 
 Every page is served by a fake guarded fetcher, so no test touches the network. The fake records
 which URLs the browser asked for, which is how the containment tests see what was blocked.
@@ -62,7 +63,10 @@ def _browser_available():
     try:
         _render({f"{SHOP}/p": "<p>ok</p>"})
     except Exception as exc:  # noqa: BLE001 - any launch failure means "no browser here"
-        pytest.skip(f"no headless browser available: {type(exc).__name__}")
+        reason = f"no headless browser available: {type(exc).__name__}: {exc}"
+        if os.environ.get("MANDIT_REQUIRE_BROWSER") == "1":
+            pytest.fail(reason)  # CI installs Chromium; a missing browser must not pass quietly
+        pytest.skip(reason)
 
 
 FW = InjectionFirewall()
