@@ -141,7 +141,11 @@ Both raise `DEPENDENCY_UNAVAILABLE` when the registry cannot be read.
 | Agent registration and read (`POST /v1/agents/register`, `GET /v1/agents/{id}`) | Implemented; same wiring dependency |
 | Challenge and token endpoints (`POST /v1/agents/{id}/challenge`, `POST /v1/agents/{id}/token`), challenge storage, expiry and single use | Implemented; needs `common.events` and the issuer key to be wired |
 | RFC 9421 `verify_request`; Redis nonce store | Implemented for the gateway (R4) |
-| Key rotation; revocation; directory; issuer JWKS | **Planned** (later branches) |
+| User signing-key registration (`POST /v1/users/me/keys`, R7) | Implemented (PR #13) |
+| Key rotation; revocation; directory; issuer JWKS (R5) | **Not started**. Team 4 R11 (revoke tokens on `AGENT_REVOKED`) waits on it. |
+| Agent SDK that signs requests (R6) | **Not started** (`sdk/python/mandit_sdk/` is empty) |
+
+Mandates (R8 to R12) are in [`mandates/`](../mandates/README.md). Full status: [module 01 §2.1](../../../../docs/modules/01-identity-and-mandate.md#21-implementation-status-as-of-2026-12-04-main-after-pr-17).
 
 ## Tests
 
