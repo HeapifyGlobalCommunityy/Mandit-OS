@@ -79,7 +79,9 @@ cd Mandit-OS
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env
-alembic upgrade head && python -m scripts.seed    # needs a local PostgreSQL 16
+alembic upgrade head                              # needs a local PostgreSQL 16 (scripts/seed.py is not written yet)
+make browser                                      # headless Chromium for web.fetch and its tests
+make ci                                           # lint and tests
 ```
 
 Node 24 LTS (`nvm use`) is needed for the console. Docker is optional for now. Full setup is in [CONTRIBUTING.md §4](CONTRIBUTING.md#4-getting-started).
@@ -105,6 +107,34 @@ Per-team specifications (`docs/modules/`):
 | 5: Evidence and Experience | [05-evidence-and-experience.md](docs/modules/05-evidence-and-experience.md) (includes the ledger event catalogue) |
 | 6: Red Team and Evaluation | [06-red-team-and-evaluation.md](docs/modules/06-red-team-and-evaluation.md) (includes the evaluation log) |
 
+## Project Status (as of 2026-12-04, `main` after PR #17)
+
+Each module specification has an "Implementation status" section listing every responsibility (R1, R2, …) as Done, Partial or Not started. Summary:
+
+| Team / module | Done | Main gaps |
+|---|---|---|
+| 1: Identity | Operator and agent registration, KYA challenge and token, RFC 9421 request verification with Redis replay protection, agent status lookups, user signing keys | Key rotation, revocation and directory (R5); agent SDK (R6) |
+| 1: Mandates | Signed v1 creation, listing, reads, revocation, expiry | Matching (R9), spend reservation (R10), amendment (R12), console form (R11); the gateway still reads fixture mandates |
+| 2: Gateway and safety | Gateway (8 tools, MCP, REST mirror), site scanner, injection firewall, content classification, risk API, ablation switches, PostgreSQL content store, headless-browser `web.fetch` | `DRIP_PRICING`; gateway calls to checkouts, proposals, decisions and payments are not wired (they return `503`) |
+| 3: Grounding | Merchant registry (YAML), signed checkout snapshots with TOCTOU re-fetch | Mock merchant service on `main` (R1); proposals, claims, calculator, Trust Score, abstention, RETRIEVE_MORE source (R4–R12) |
+| 4: Policy and payments | Policy (16 hard gates, step-up rules, Trust Score bands), signed decisions, RETRIEVE_MORE loop, confirmation backend, payment tokens, payment orchestrator, mock PSP, idempotency | Confirmation screen (R6); reacting to agent and mandate revocation (R11); the spend reservation it calls is not implemented by Mandates |
+| 5: Evidence | Event outbox emitter in `common.events`, used by safety, grounding and payments | Everything else: ledger, hash chain, snapshots, verification, replay, explanations, audit dashboard, bundles |
+| 6: Red team | 27 corpus cases (written by Teams 1 and 2), browser sandbox tests in CI | Corpus schema, harness, `redteam-scripted` CI job, legitimate-purchase corpus, metrics, ablations, evaluation report |
+| Console (`apps/console`) | Nothing | All screens |
+
+**Biggest gap: end-to-end wiring.** Most modules work and are tested on their own, but no request yet goes agent → gateway → grounding → policy → token → PSP → ledger through the real modules on `main`. Gateway wiring (`gateway/wiring.py`) still uses fixture mandates and has no checkout, proposal, decision or payment adapters.
+
+**Demo.** The unmerged branch `feature/demo/live-agent-console` (no pull request yet) has a mock merchant service (honest Croma and Reliance, a malicious `fastlaptopdeals`, attack levels L0 to L5), a live two-agent demo console, user-signed mandates, signed checkouts and a guide (`demo.md`). It calls the real policy, token, firewall and registry code, with stand-ins for identity, mandates and site risk.
+
+**Suggested next steps, in order:**
+1. Open a pull request for the demo branch. Move its mock merchant into `services/mock-merchant` as Team 3's R1.
+2. Mandates: matching (R9) and spend reservation (R10). Then point the gateway at the real mandate registry.
+3. Grounding: proposals, claim verification and calculator (R4–R7), so `purchase.propose` can be wired.
+4. Wire the gateway to checkouts, proposals, decisions and payments.
+5. Evidence ledger: hash chain, verification and explanations (R2, R7, R9) at minimum.
+6. Red-team harness, scripted mode, and the `redteam-scripted` CI job.
+7. Console: mandate form, confirmation screen, audit view.
+
 ## Open Questions
 
 | ID | Question | Needed by |
@@ -114,7 +144,7 @@ Per-team specifications (`docs/modules/`):
 | OQ-03 | What are the evidence retention period and deletion policy? | G4 |
 | OQ-04 | Server-issued draft mandate IDs or client-generated ULIDs? | G1 |
 | OQ-05 | Confirm metric targets (≥ 95% block rate, < 5% false blocks, ≥ 95% verification accuracy) | G1 |
-| OQ-06 | Which LLM and agent framework will the demo agent use? | G2 |
+| OQ-06 | Which LLM and agent framework will the demo agent use? (The demo branch uses Gemini through `google-genai`; not yet decided.) | G2 |
 
 ## Contributing
 

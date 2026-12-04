@@ -30,6 +30,24 @@ Team 4 is the **transaction execution team**. It turns the outputs of identity, 
 | R10 | Idempotency for every mutating payment endpoint | 1 |
 | R11 | Reaction to `AGENT_REVOKED` and `MANDATE_REVOKED`: revoke unredeemed tokens | 1 |
 
+### 2.1 Implementation status (as of 2026-12-04, `main` after PR #17)
+
+| # | Status | Notes |
+|---|---|---|
+| R1 | Done | 16 hard gates, step-up rules, Trust Score bands |
+| R2 | Done | Signed decision records with fired rules and an inputs hash |
+| R3 | Partial | Inputs are frozen into a snapshot dictionary, but Team 5's snapshot store does not exist |
+| R4 | Done | One RETRIEVE_MORE re-verification. The verification it calls is not implemented by Team 3. |
+| R5 | Done | Display payload, challenge, signed approval, expiry |
+| R6 | Not started | Console app does not exist |
+| R7 | Done | Issue, validate, atomic redeem, revoke, expire |
+| R8 | Done | TOCTOU revalidation, spend reservation through `MandateClient`, token, PSP call, reconciliation; ambiguous PSP outcomes keep the spend. `reserve_spend` itself is not implemented by Team 1 (R10). |
+| R9 | Done | Card-like and UPI-like flows, signed webhooks, fault injection |
+| R10 | Done | `Idempotency-Key` on mutating payment endpoints |
+| R11 | Not started | Tokens can be revoked, but nothing listens for `AGENT_REVOKED` or `MANDATE_REVOKED` |
+
+Next: R11 (once Team 1 emits revocation events), R6 with the console, and replacing the Team 1, 3 and 5 stand-ins as those modules land.
+
 ## 3. Interfaces Provided to Other Teams
 
 ```python

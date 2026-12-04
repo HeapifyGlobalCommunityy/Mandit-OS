@@ -31,6 +31,27 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 | R11 | Mandate dashboard form in the console | 1 |
 | R12 | Mandate amendment (new version that supersedes the old one) | 1 (API), 2 (UI) |
 
+### 2.1 Implementation status (as of 2026-12-04, `main` after PR #17)
+
+| # | Status | Notes |
+|---|---|---|
+| R1 | Done | `POST /v1/operators`, `GET /v1/operators/{id}`, `POST /v1/operators/{id}/verify` |
+| R2 | Done | Ed25519 JWK validation, small-order key rejection, one key per agent |
+| R3 | Done | Single-use challenges, key-bound KYA JWT, status re-check at exchange |
+| R4 | Done | `verify_request` (RFC 9421) used by the gateway; Redis nonce store shared across workers (PR #11) |
+| R5 | Not started | Key rotation and retirement, agent revocation endpoint, public directory, revocation list, issuer JWKS |
+| R6 | Not started | `sdk/python/mandit_sdk/` is empty. The demo branch signs requests with its own helper. |
+| R7 | Done | `POST /v1/users/me/keys` (PR #13) |
+| R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway still reads fixture mandates (`gateway/wiring.py`), so it is not wired end to end. |
+| R9 | Not started | `POST /v1/mandates/{id}/match` and the coded matching function (§7.5, §7.6) |
+| R10 | Not started | `reserve_spend` / `commit_spend` / `release_spend`. The payment orchestrator already calls them through its `MandateClient` protocol. |
+| R11 | Not started | Console app does not exist. The demo branch has a mandate drafting and signing screen in its own console. |
+| R12 | Not started | Amendment (`supersedes`). The column exists; v1 creation always sets it to `null`. |
+
+Also done: `get_agent` and `is_active` lookups for Team 4 (PR #12).
+
+Next, in order: R10 (it blocks real payments), R9, gateway wiring to the mandate registry, R5 revocation (needed by Team 4 R11), R6, R12.
+
 ## 3. Interfaces Provided to Other Teams
 
 ```python

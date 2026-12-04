@@ -30,6 +30,24 @@ Team 6 **owns the truth about whether the product works**. It turns every threat
 | R10 | Demo scenario scripts (primary and advanced) and rehearsal | 1 |
 | R11 | CI gate: the scripted corpus runs on every pull request to `main` | 1 |
 
+### 2.1 Implementation status (as of 2026-12-04, `main` after PR #17)
+
+| # | Status | Notes |
+|---|---|---|
+| R1 | Partial | The threat model (REFERENCE Appendix C) is maintained by the module teams; no Team 6 threat → control → test review yet |
+| R2 | Partial | 27 cases in `redteam/corpus/` (injection 8, impersonation 12, merchant 3, tool misuse 2, mandate 2), all written by Teams 1 and 2. No `redteam/schema/attack-case.v1.json`. Teams have added fields (`scanner_fixture`, `credential_attack`, `endpoint`, `concurrent_deliveries`, `no_connection_to`) that are still pending schema review. |
+| R3 | Partial, not on `main` | The demo branch's mock merchant has a malicious merchant and attack levels L0 to L5. `services/mock-merchant/fixtures/malicious/` on `main` is empty. |
+| R4 | Not started | No legitimate-purchase corpus, so the false-block rate cannot be measured |
+| R5 | Not started | No harness. Cases run only through per-team pytest bridges (`test_redteam_impersonation.py`, `test_injection_corpus.py`, `test_gateway_auth_integration.py`, the site-scan tests), which check single components, not the full `expected` block. |
+| R6 | Not started | Depends on the harness |
+| R7 | Partial | Impersonation (T2) is covered at the credential and gateway level. Token replay, amount manipulation and webhook forgery are covered by module unit tests but not by corpus cases. Ledger tamper is blocked on Team 5. |
+| R8 | Not started | Metrics with Wilson intervals |
+| R9 | Not started | Ablations. The detector switches exist (Team 2 R11). |
+| R10 | Partial, not on `main` | The demo branch has a live demo console with an attack ladder and a judge. Scripted DEMO-1 to DEMO-8 do not exist. |
+| R11 | Not started | No `redteam-scripted` CI job. Since PR #15, CI does install Chromium and runs the 15 browser sandbox tests (`MANDIT_REQUIRE_BROWSER=1` turns a skip into a failure). |
+
+Next, in order: corpus schema that absorbs the fields teams already use; harness skeleton (scripted mode) with the 27 existing cases; `redteam-scripted` CI job; corpus cases for T7, T9, T10 and T13 against code that already exists; legitimate-purchase corpus once the mock merchant is on `main`.
+
 ## 3. Attacker Model (summary)
 
 The full model is maintained in [REFERENCE Appendix C](../REFERENCE.md#appendix-c-threat-model).

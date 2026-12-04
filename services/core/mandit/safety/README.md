@@ -75,8 +75,9 @@ Decisions:
 | `content/store.py` | `ContentStore` and `EventSink` ports with in-memory implementations |
 | `content/classify.py` | R7 classification heuristics |
 
-Phase 1 gaps: no SQLAlchemy store over the migration 0002 tables and no Team 5 evidence adapter yet,
-so `build_safety_service` refuses the `cloud` profile. Events follow the 05 §12 payloads.
+Phase 1 gaps: the PostgreSQL store exists (`content/sql_store.py`, `MANDIT_SAFETY_STORE=postgres`, PR #15)
+and writes events to `event_outbox`, but there is no Team 5 evidence adapter yet, so `build_safety_service`
+refuses the `cloud` profile. Events follow the 05 §12 payloads.
 
 ## External lookups
 
