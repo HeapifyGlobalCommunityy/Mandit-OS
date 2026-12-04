@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from .config import SIGNAL_CODES, SiteScanConfig
@@ -19,6 +19,9 @@ from .ports import (
     RegistryMerchant,
 )
 from .tls import TlsProbe, TlsResult
+
+if TYPE_CHECKING:  # interface.py imports this package; avoid the cycle at runtime
+    from ..interface import ScriptChange
 
 RiskLevel = Literal["LOW", "MEDIUM", "HIGH"]
 Profile = Literal["local", "test", "demo", "cloud"]
@@ -101,9 +104,18 @@ class SiteScanner:
         return self._cfg.scanner_version
 
     async def scan(
-        self, url: str, html: str | None = None, *, disabled: frozenset[str] = frozenset()
+        self,
+        url: str,
+        html: str | None = None,
+        *,
+        disabled: frozenset[str] = frozenset(),
+        script_changes: Sequence[ScriptChange] = (),
     ) -> SiteScanResult:
-        """Scan ``url`` (and its HTML, when given). Raises InvalidScanTarget if unscannable."""
+        """Scan ``url`` (and its HTML, when given). Raises InvalidScanTarget if unscannable.
+
+        ``script_changes`` come from the browser fetcher: payment-relevant values a page script
+        changed after they were first set. They raise SUSPICIOUS_SCRIPT; static fetches pass none.
+        """
         scheme, host = parse_target(url)
         try:
             port = urlsplit(url.strip()).port or (443 if scheme == "https" else 80)
@@ -128,6 +140,8 @@ class SiteScanner:
 
         if html:
             self._check_checkout(html, url, host.ascii, verified, found)
+        if script_changes:
+            found["SUSPICIOUS_SCRIPT"] = _describe_changes(script_changes)
 
         signals = tuple(
             Signal(code, self._cfg.signals[code].weight, found[code])
@@ -230,3 +244,22 @@ class SiteScanner:
         if score >= self._cfg.medium_threshold:
             return "MEDIUM"
         return "LOW"
+
+
+_CHANGE_LABEL = {
+    "form_target": "payment form target",
+    "payment_frame": "payment frame source",
+    "payee": "payee",
+    "price_text": "price",
+}
+
+
+def _describe_changes(changes: Sequence[ScriptChange]) -> str:
+    parts = []
+    for change in list(changes)[:5]:
+        before, after = change.before[:80], change.after[:80]
+        parts.append(
+            f"script changed the {_CHANGE_LABEL[change.kind]} from {before!r} to {after!r}"
+        )
+    more = len(changes) - len(parts)
+    return "; ".join(parts) + (f"; and {more} more" if more > 0 else "")

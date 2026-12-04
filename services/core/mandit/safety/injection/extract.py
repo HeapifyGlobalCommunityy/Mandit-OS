@@ -310,9 +310,10 @@ class SegmentedDocument:
 
 
 class _Segmenter(HTMLParser):
-    def __init__(self, raw: str, sheet: StyleSheet) -> None:
+    def __init__(self, raw: str, sheet: StyleSheet, hidden_marker: str | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self.sheet = sheet
+        self.hidden_marker = hidden_marker.lower() if hidden_marker else None
         self.doc = SegmentedDocument()
         self.stack: list[_Frame] = [_Frame("#root", None, None, None, "")]
         self.counts: list[dict[str, int]] = [{}]
@@ -368,7 +369,14 @@ class _Segmenter(HTMLParser):
         parent = self.stack[-1]
         decls = self.sheet.declarations(tag, attrs)
         hidden = parent.hidden
-        if hidden is None:
+        if hidden is None and self.hidden_marker is not None:
+            # Browser-rendered page: the worker's computed-style verdict replaces the static CSS
+            # heuristics below (it saw external stylesheets and script changes).
+            if tag in _HIDING_TAGS and tag != "head":
+                hidden = f"<{tag}>"
+            elif self.hidden_marker in attrs:
+                hidden = "computed:" + (attrs[self.hidden_marker][:40] or "hidden")
+        elif hidden is None:
             if tag in _HIDING_TAGS:
                 hidden = f"<{tag}>"
             elif "hidden" in attrs:
@@ -388,7 +396,12 @@ class _Segmenter(HTMLParser):
             parsed_bg = parse_colour(bg_raw)
             if parsed_bg is not None and parsed_bg[1] >= 0.5:
                 background = parsed_bg[0]
-        if hidden is None and "color" in decls and colour is not None:
+        if (
+            hidden is None
+            and self.hidden_marker is None
+            and "color" in decls
+            and colour is not None
+        ):
             rgb, alpha = colour
             if alpha < 0.1:
                 hidden = "transparent text"
@@ -401,7 +414,7 @@ class _Segmenter(HTMLParser):
             if attrs.get(name):
                 self._add("ATTRIBUTE", attrs[name], hidden, attribute=name)
         for name, value in attrs.items():
-            if name.startswith("data-") and value:
+            if name.startswith("data-") and value and name != self.hidden_marker:
                 self._add("ATTRIBUTE", value, hidden, attribute=name)
         if tag == "meta" and attrs.get("content"):
             self._add("ATTRIBUTE", attrs["content"], hidden, attribute="content")
@@ -445,8 +458,9 @@ class _Segmenter(HTMLParser):
         self._add("COMMENT", data, "html comment")
 
 
-def segment_html(raw_html: str) -> SegmentedDocument:
-    seg = _Segmenter(raw_html, collect_stylesheet(raw_html))
+def segment_html(raw_html: str, hidden_marker: str | None = None) -> SegmentedDocument:
+    sheet = StyleSheet() if hidden_marker else collect_stylesheet(raw_html)
+    seg = _Segmenter(raw_html, sheet, hidden_marker)
     seg.feed(raw_html)
     seg.close()
     return seg.doc

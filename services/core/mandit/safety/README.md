@@ -116,3 +116,20 @@ pytest tests/safety                                # unit, corpus, property, sec
 
 Add an example by dropping an HTML file in `fixtures/site_scan/pages/` and a case in
 `fixtures/site_scan/cases.yaml`; the test suite picks it up automatically.
+
+## Storage (`content/sql_store.py`, `models.py`, migration 0007)
+
+- `MANDIT_SAFETY_STORE=postgres` uses `DATABASE_URL`; the default `memory` needs no database.
+- One `put` is one transaction: blob, record, scan report, findings and the `CONTENT_SEEN`,
+  `SITE_SCANNED`, `INJECTION_DETECTED` drafts in `event_outbox` (`mandit.common.events`, durable).
+- Raw bytes live in `content_blobs`, keyed by `blob:sha256:<hex>`, so identical pages are stored
+  once. `purge_blobs` drops bytes and keeps the hash; the table CHECKs keep both in step.
+- Write failures raise `ContentStoreError`, not `ValueError` (the gateway maps that to 413).
+
+## Browser observations
+
+`InspectRequest.rendered` (`BrowserObservations`) comes from the gateway's browser fetcher:
+`hidden_marker` replaces the static CSS guesses with computed visibility, and `script_changes`
+raise `SUSPICIOUS_SCRIPT` (config `site-scan-1.1.0`). Static fetches pass nothing, so their scores
+match 1.0.0.
+
