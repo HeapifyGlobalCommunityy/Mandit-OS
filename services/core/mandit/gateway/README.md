@@ -48,13 +48,12 @@ Decisions:
 
 | Gap | Stand-in (local, test, demo only) | Owner |
 |---|---|---|
-| Mandates (`assert_usable`) | `FixtureMandates` from `fixtures/local.yaml`; no signature check | Team 1 |
+| Mandates (`assert_usable`) | `FixtureMandates` from `fixtures/local.yaml`; no signature check. The signed mandate registry exists (PR #17); an adapter to it is the next step. | Team 1 / Team 2 |
 | Transactions | In memory; the stand-in emits `TRANSACTION_OPENED` | Team 5 |
-| Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE`; without a snapshot store, checkout stops before contacting the merchant | Team 3 |
-| Decisions, payments | 503 `DEPENDENCY_UNAVAILABLE` | Team 4 |
-| Mock merchant service | `HttpMerchantClient` speaks modules/03 §4; the service does not exist yet. No `Service` JWT sent | Team 3 |
+| Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE`; without a snapshot store, checkout stops before contacting the merchant. Checkout snapshots exist (PR #14) and can be wired; proposals and verification do not exist yet. | Team 3 |
+| Decisions, payments | 503 `DEPENDENCY_UNAVAILABLE`. Both services exist on `main`; not wired here yet. | Team 4 |
+| Mock merchant service | `HttpMerchantClient` speaks modules/03 §4. The service is not on `main` (one exists on the unmerged branch `feature/demo/live-agent-console`). No `Service` JWT sent | Team 3 |
 | `tool_calls` table, Redis rate limit, ledger outbox | In memory | Team 2 |
-| Playwright rendering | Static HTML only; scripts are not run | Team 2 |
 
 ## Local run
 

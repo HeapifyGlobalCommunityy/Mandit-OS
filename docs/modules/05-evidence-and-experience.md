@@ -33,6 +33,25 @@ Team 5 makes every decision **provable and understandable**. The Evidence Ledger
 | R11 | Evidence bundle export (JSON) | 1 |
 | R12 | Maintenance of [module 05 §12](#12-ledger-event-catalogue) and the explanation template registry | 1 |
 
+### 2.1 Implementation status (as of 2026-12-04, `main` after PR #17)
+
+| # | Status | Notes |
+|---|---|---|
+| R1 | Partial | `common.events.emit` and the `event_outbox` model exist. No per-type schema validation; `schemas/events/` is empty. |
+| R2 | Not started | Migration 0005 creates `transactions`, `ledger_events`, `ledger_payloads`, `snapshots`, `replays` and `event_outbox`; no code writes to the ledger tables or chains them |
+| R3 | Not started | Append-only grants and triggers |
+| R4 | Partial | Safety, grounding and payments write to `event_outbox` in their own transactions. No relay moves outbox rows into the ledger. |
+| R5 | Not started | Transactions are held in memory by the gateway |
+| R6 | Not started | Snapshot store. Policy builds snapshot dictionaries but cannot store them. |
+| R7 | Not started | Chain verification |
+| R8 | Not started | Replay |
+| R9 | Not started | Explanations |
+| R10 | Not started | Audit dashboard |
+| R11 | Not started | Evidence bundle export |
+| R12 | Not started | Event catalogue upkeep: §12 exists, but there is no explanation template registry |
+
+`services/core/mandit/evidence/` contains only placeholders. This team is the furthest behind; the demo needs at least R2, R4, R7 and R9.
+
 ## 3. Interfaces Provided to Other Teams
 
 ```python

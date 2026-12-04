@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document status | Baseline v0.1 (Phase 1) |
-| Last updated | 29 November 2026 |
+| Last updated | 4 December 2026 |
 | Applies to | All teams |
 | Source documents | *Mandit OS: A Trust and Security Layer for Agentic Payments* (22-page brief); *Mandit OS PRD and Technical Architecture* v0.1, including Section 14, "Final Architecture Decisions (Approved)"; *Mandit OS Deep Dive* (20 November 2026) |
 | Change control | Changes to this document require a pull request labelled `contract-change` and approval from at least two teams. See [CONTRIBUTING.md](../CONTRIBUTING.md). |
@@ -1165,13 +1165,13 @@ The six threat classes come from the brief (Section 2). Classes T7 to T13 extend
 | T4 | Tool misuse and privilege escalation | Fixed tool set; per-tool scopes; strict argument schemas; no generic tools; egress allowlist checked on every redirect | Tool-call logging | T2 | `tool-misuse/*` | Implemented |
 | T5 | Fraudulent merchant | Registry membership; payee binding; signed checkout; recompute | Site scanner, including domain age and reputation lookups | T3, T2 | `merchant/*` | Planned |
 | T6 | Hallucination | Agent claims verified against structured sources; deterministic calculator; abstention | Trust Score | T3 | `hallucination/*` | Planned |
-| T7 | Amount and currency manipulation | Minor-unit integers with explicit currency; agent-stated values never trusted | n/a | T3, T4 | `amount/*` | Planned |
+| T7 | Amount and currency manipulation | Minor-unit integers with explicit currency; agent-stated values never trusted | n/a | T3, T4 | `amount/*` | Implemented |
 | T8 | Mandate bypass | Signed mandates; binding to agent key; atomic spend reservation | n/a | T1, T4 | `mandate/*` | Planned |
-| T9 | Token replay and double spend | Atomic compare-and-set redemption; idempotency | n/a | T4 | `token/*` | Planned |
-| T10 | Time-of-check/time-of-use change | Re-fetch checkout at token issue; `checkout_hash` binding | n/a | T4, T3 | `toctou/*` | Planned |
+| T9 | Token replay and double spend | Atomic compare-and-set redemption; idempotency | n/a | T4 | `token/*` | Implemented |
+| T10 | Time-of-check/time-of-use change | Re-fetch checkout at token issue; `checkout_hash` binding | n/a | T4, T3 | `toctou/*` | Implemented |
 | T11 | Factual steering | Selection rule (SU-07); confirmation shows alternatives | n/a | T3, T4 | `steering/*` | Planned |
 | T12 | Ledger tampering | Hash chain; signatures; database append-only grants | Chain verification job | T5 | `tamper/*` | Planned |
-| T13 | Forged or replayed PSP callbacks | Webhook signatures; event-ID deduplication; status-API confirmation | n/a | T4 | `webhook/*` | Planned |
+| T13 | Forged or replayed PSP callbacks | Webhook signatures; event-ID deduplication; status-API confirmation | n/a | T4 | `webhook/*` | Implemented |
 | T14 | Consent-surface hijacking | Confirmation rendered by Mandit from signed data; user signs the challenge digest | n/a | T4 | Phase 2 | Phase 2 |
 | T15 | MCP tool poisoning or rug pull | Fixed first-party tool set (Phase 1); manifest pinning (Phase 2) | n/a | T2 | Phase 2 | Phase 2 |
 | T16 | Memory poisoning | Policy preferences come only from signed mandates | n/a | T2 | Phase 2 | Phase 2 |
@@ -1206,6 +1206,7 @@ Status values: `Planned`, `Implemented`, `Tested` (corpus passing in CI), `Phase
 | 2026-11-29 | T4: tool gateway implemented (fixed tool set, scopes, strict schemas, mandate egress allowlist, guarded `web.fetch`), with corpus case `tool-misuse/ATK-TOOL-202`. Request verification is still a dev stand-in, so T2 stays Planned. | Team 2 |
 | 2026-11-29 | T2: challenge-response credential issuance with single-use challenges, proof of possession of the registered key, and a status re-check at exchange time, with corpus cases `impersonation/ATK-IMP-009` to `011`. RFC 9421 request signatures and revocation remain Planned, so T2 status stays Planned. | Team 1 |
 | 2026-11-29 | T2: R4 replaces the gateway dev token with key-bound signed requests, registry status checks and shared Redis replay protection. `impersonation/requests/ATK-IMP-012` checks concurrent delivery across workers. R5 revocation management is separate. | Team 1 |
+| 2026-12-04 | Status review after PRs #12 to #17. T7 (minor-unit amounts, currency gate HG-06, recompute HG-09, agent-statement gate HG-10), T9 (atomic compare-and-set token redemption, idempotency), T10 (checkout re-fetch and `checkout_hash` binding at token issue; checkout snapshots, PR #14) and T13 (webhook signature verification, `psp_event_id` deduplication, status-API reconciliation) set to Implemented: the controls exist and have unit tests, but no corpus cases, so none is Tested. T8 stays Planned: signed mandates exist (PR #17) but matching and atomic spend reservation do not. T2 stays Planned until revocation (Team 1 R5). T12 stays Planned: the evidence ledger is not implemented. New corpus cases `mandate/ATK-MAN-002` and `mandate/ATK-MAN-USER-KEY-001`. | Status review |
 
 ---
 

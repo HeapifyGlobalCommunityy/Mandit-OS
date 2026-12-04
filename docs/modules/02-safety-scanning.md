@@ -37,6 +37,24 @@ Team 2 also owns the **Tool Gateway**, the policy enforcement point through whic
 | R10 | Aggregated risk API for Team 3 (Trust Score input P) and Team 4 (rules HG-14, HG-15, SU-03, SU-04) | 1 |
 | R11 | Scanner on/off switches per detector, for Team 6 ablation runs (test and demo profiles only) | 1 |
 
+### 2.1 Implementation status (as of 2026-12-04, `main` after PR #17)
+
+| # | Status | Notes |
+|---|---|---|
+| R1 | Done | `POST /mcp` and `POST /v1/gateway/tools/{tool}`, eight tools |
+| R2 | Partial | Identity (R4 middleware), scopes, schemas, rate limits and egress allowlist are enforced. "Mandate active" is checked against fixture mandates, not the Team 1 registry. Rate limits and `tool_calls` are in memory. |
+| R3 | Done | Merchant API client and headless-browser `web.fetch` (`MANDIT_BROWSER_FETCH=on`, PR #15). No mock merchant service on `main` yet to fetch from. |
+| R4 | Done | PostgreSQL content records, scan reports, findings and blobs with `MANDIT_SAFETY_STORE=postgres` (PR #15); memory by default |
+| R5 | Partial | 9 of 10 signals; `DRIP_PRICING` not implemented (checkout snapshots now exist on `main`, so it is unblocked) |
+| R6 | Done | Static visibility analysis, plus computed visibility when rendered in the browser |
+| R7 | Done | `content/classify.py` |
+| R8 | Done | §5.4 |
+| R9 | Partial | Handlers exist, but checkouts, proposals, decisions and payments are not wired and return `503 DEPENDENCY_UNAVAILABLE` |
+| R10 | Done | `GET /v1/safety/risk`, `RiskSummary` |
+| R11 | Done | Per-detector switches |
+
+Details are in §5.5 and §6.6. Next: wire `merchant.create_checkout` to Team 3's checkout snapshots and `purchase.*` to proposals, decisions and payments; `DRIP_PRICING`; Redis rate limits and a `tool_calls` table; service authentication on the safety routes.
+
 ## 3. Interfaces Provided to Other Teams
 
 ```python
@@ -304,9 +322,9 @@ The pipeline (§5.1), all eight tools, untrusted wrapping (§5.4), `POST /mcp` a
 | Dependency | Phase 1 state |
 |---|---|
 | `verify_request` (Team 1) | KYA and RFC 9421 verification against the identity registry, Redis nonce replay check |
-| Mandates (Team 1) | Stand-in: fixture file, no signature check |
+| Mandates (Team 1) | Stand-in: fixture file, no signature check. The signed mandate registry exists since PR #17 but is not wired into the gateway yet. |
 | Transactions (Team 5) | In memory |
-| Checkout snapshots, proposals (Team 3); decisions, payments (Team 4) | Not wired: `503 DEPENDENCY_UNAVAILABLE` (fail closed) |
+| Checkout snapshots, proposals (Team 3); decisions, payments (Team 4) | Not wired: `503 DEPENDENCY_UNAVAILABLE` (fail closed). Checkout snapshots (PR #14), decisions, tokens and payments exist on `main` and can be wired now; proposals do not exist yet. |
 | `tool_calls` table, Redis rate limit | In memory |
 | `web.fetch` | Static HTML over guarded HTTP(S); rendered in headless Chromium when `MANDIT_BROWSER_FETCH=on` (every browser request goes through the same guarded fetcher) |
 
@@ -427,7 +445,7 @@ Returns who is behind a bare host name, without scanning a page.
 |---|---|
 | Site scan, 8 of 10 signals, ablation, `domain-info`, live lookups | Implemented |
 | `SUSPICIOUS_SCRIPT` | Implemented in `site-scan-1.1.0`, from browser-fetch observations only |
-| `DRIP_PRICING` | Not implemented (needs the product-page price and checkout total of one transaction) |
+| `DRIP_PRICING` | Not implemented (needs the product-page price and checkout total of one transaction; checkout snapshots are on `main` since PR #14, so it is unblocked) |
 | `SERVICE` authentication on the routes | Not implemented (needs the Team 1 middleware) |
 | Scanner egress guard, payee-target hardening, body limits (§6.5) | Implemented |
 | Content records, scan reports, findings, raw blobs | PostgreSQL with `MANDIT_SAFETY_STORE=postgres` (migration 0007 adds `content_blobs`); events go to `event_outbox` in the same transaction. Memory by default |
@@ -539,7 +557,7 @@ Query: `?content_ids=cnt_a,cnt_b&merchant_domain=croma.mock.mandit.local`. Respo
 
 The header accepts detector names and site signal codes in one list (`hidden_text=off,domain_new=off`). Turning `hidden_text` off removes `HIDDEN_CSS` findings and the hidden-content escalation, but **not** the structural rule that hidden text is never returned to the agent.
 
-Site signals are switched on or off per signal in `safety/config/site-scan-1.0.0.yaml`; `detectors.yaml` does not exist yet. In the header, a site signal is named by its code (`X-Mandit-Ablation: domain_lookalike=off,tls_invalid=off`, case-insensitive). Only `off` is accepted.
+Site signals are switched on or off per signal in `safety/config/site-scan-1.1.0.yaml` (the current version; `1.0.0` is kept for replay). Injection detectors are switched in `safety/config/detectors.yaml`. In the header, a site signal is named by its code (`X-Mandit-Ablation: domain_lookalike=off,tls_invalid=off`, case-insensitive). Only `off` is accepted.
 
 ## 9. Privacy and Redaction
 

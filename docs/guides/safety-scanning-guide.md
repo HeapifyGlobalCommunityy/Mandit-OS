@@ -21,13 +21,15 @@ Legend: **Done**, **Partial**, **Not started**.
 | R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | **Partial** | Signed identity requests verified; fixture mandates and in-memory rate limits remain |
 | R3 | Content fetching (merchant APIs, Playwright worker) | **Done** | Merchant API client, guarded static fetch, and the browser worker behind `MANDIT_BROWSER_FETCH=on` (`gateway/browser.py`) |
 | R4 | Content records: source, hash, timestamp, `UNTRUSTED` label | **Done** | PostgreSQL store with `MANDIT_SAFETY_STORE=postgres` (records, reports, findings, raw blobs, events in one transaction); memory by default |
-| R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 9 of 10 signals. `SUSPICIOUS_SCRIPT` comes from the browser worker; `DRIP_PRICING` needs Team 3's checkout snapshots |
+| R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 9 of 10 signals. `SUSPICIOUS_SCRIPT` comes from the browser worker; `DRIP_PRICING` not implemented yet; Team 3's checkout snapshots are on `main` (PR #14), so it is unblocked |
 | R6 | Injection scan: hidden text, zero-width, comments, AI-addressed, payment overrides | **Done** | All 7 technique codes, plus authority claims and concealment |
 | R7 | Content classification | **Done** | Heuristic: product, checkout, policy, review, search, other |
 | R8 | Untrusted wrapping of tool responses | **Done** | Every tool response carries `provenance.trust: UNTRUSTED` |
 | R9 | `purchase.*` orchestration | **Partial** | Implemented against ports; Team 3 and 4 adapters not wired (503) |
 | R10 | Aggregated risk API for Teams 3 and 4 | **Done** | `get_risk()` and `GET /v1/safety/risk` |
 | R11 | Detector on/off switches for ablation | **Done** | `X-Mandit-Ablation`, test and demo profiles only |
+
+Since PR #15, CI installs Chromium and runs the 15 browser sandbox tests; `MANDIT_REQUIRE_BROWSER=1` makes a missing browser fail instead of skip.
 
 ### Test gates (spec §11)
 
@@ -124,11 +126,10 @@ risk = await safety.get_risk(proposal.source_ids, merchant_domain)   # snapshot 
 
 | Item | Owner | Blocked by |
 |---|---|---|
-| Tool Gateway (R1, R2, R8) with `web.fetch` using `inspect()` | Team 2 | Team 1 identity middleware |
-| `DRIP_PRICING`: product-page price vs checkout total | Team 2 + Team 3 | checkout snapshots (#14) |
+| Wire the gateway to the signed mandate registry (PR #17) instead of fixture mandates (R2) | Team 2 + Team 1 | nothing |
+| Wire `merchant.create_checkout` to checkout snapshots and `purchase.*` to decisions and payments (R9) | Team 2 | proposals (Team 3 R4) for `purchase.propose` |
+| `DRIP_PRICING`: product-page price vs checkout total | Team 2 + Team 3 | nothing (checkout snapshots merged in #14) |
 | Run the browser worker in its own container with a network policy (I-2.6) | Team 2 + infra | a Compose/deploy setup |
-| CI step `make browser` so the browser tests run in CI | CI owner | decision |
 | SERVICE authentication on safety routes; `cloud` profile | Team 1 + Team 2 | Team 1 |
 | Evidence adapter for `EventSink` | Team 5 | EvidenceService |
-| Use `safety.interface.RiskSummary` in the policy engine | Team 4 | nothing |
 | Rate limit and bounded cache for `/domain-info` live lookups | Team 2 | nothing |

@@ -76,7 +76,8 @@ cp .env.example .env                    # contains DATABASE_URL and other synthe
 #   a) local Postgres:   createdb mandit && createdb mandit_test
 #   b) Docker (DB only): docker run -d --name mandit-pg -e POSTGRES_PASSWORD=mandit -e POSTGRES_DB=mandit -p 5432:5432 postgres:16   # then: docker exec mandit-pg createdb -U postgres mandit_test
 alembic upgrade head                    # creates all tables
-python -m scripts.seed                  # loads synthetic users, merchants and agents
+python -m scripts.seed                  # loads synthetic users, merchants and agents (not written yet; see the note below)
+make browser                            # headless Chromium for the web.fetch browser worker and its tests
 ```
 
 Rules: the schema changes only through a new Alembic migration (one per change, reversible); tests use the separate `mandit_test` database and never touch your dev data; to reset, drop the database and run the two commands above again. Make targets (`make setup`, `make dev`, `make test`) will wrap these steps once the scaffolding pull request lands.
@@ -95,7 +96,7 @@ Docker and `apt` only provide the PostgreSQL **server**, and the database starts
 
 Restarting or recreating a Docker container without a volume wipes the database; just rerun the two setup commands. Tests apply migrations to `mandit_test` automatically from the pytest fixtures, so you do not run them by hand for tests. If a test run reports a missing table or column, you probably forgot `alembic upgrade head` after pulling.
 
-> `requirements*.txt`, `.env.example`, `alembic.ini` and migrations `0001`–`0005` exist. The seed script (`scripts/seed.py`) is still to be written.
+> `requirements*.txt`, `.env.example`, `alembic.ini` and migrations `0001`–`0008` exist. The seed script (`scripts/seed.py`) is still to be written, so skip that step for now.
 
 ### 4.3 Pre-commit hooks
 
@@ -309,9 +310,9 @@ calls a `make` target, so the same command reproduces it locally.
 | Check | Description | Status | Run locally |
 |---|---|---|---|
 | `lint` | Ruff (lint and format), mypy (strict for `common/`, `policy/`, `tokens/`); ESLint, Prettier, `tsc --noEmit` once the console exists | **Active** (Python only) | `make lint` |
-| `test-unit` | pytest (every module must import; per-module tests under `services/core/tests/`); Vitest once the console exists | **Active** (pytest only) | `make test` |
+| `test-unit` | pytest (every module must import; per-module tests under `services/core/tests/`) against Postgres 16, Redis 7 and headless Chromium (`MANDIT_REQUIRE_BROWSER=1`: browser tests fail rather than skip); Vitest once the console exists | **Active** (pytest only) | `make browser` once, then `make test` |
 | `test-integration` | Compose-based integration suite | Planned (needs Compose) | n/a |
-| `redteam-scripted` | Scripted attack corpus; any HIGH-severity regression fails | Planned (needs corpus) | n/a |
+| `redteam-scripted` | Scripted attack corpus; any HIGH-severity regression fails | Planned (27 corpus cases exist; needs the corpus schema and harness, module 06 R2 and R5) | n/a |
 | `contracts` | Schema validation; `interface.py` import-linter rules; generated types up to date | Planned | n/a |
 | `docs-registry` | Every emitted event and code is registered; every code has an explanation template; links resolve | Planned | n/a |
 | `secrets` | gitleaks over the full git history | **Active** | `make secrets` (Docker) |
