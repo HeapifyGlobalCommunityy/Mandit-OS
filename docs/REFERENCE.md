@@ -567,8 +567,8 @@ This catalogue lists every endpoint. Request and response bodies are specified i
 | GET | `/.well-known/mandit/agents/{agent_id}.jwks` | PUBLIC | Agent directory: active public keys |
 | GET | `/v1/revocations` | PUBLIC | Revoked agents and keys since a given time |
 | POST | `/v1/users/me/keys` | USER | Register an ES256 public key for the session user; returns `201` with the new key ID (module 01, section 6.7) |
-| POST | `/v1/mandates` | USER | Create a signed mandate |
-| GET | `/v1/mandates` | USER | List the user's mandates |
+| POST | `/v1/mandates` | USER | Create a signed v1 mandate with a client-generated ID (module 01, section 7.2) |
+| GET | `/v1/mandates` | USER | List the user's mandate summaries with cursor pagination |
 | GET | `/v1/mandates/{mandate_id}` | USER, AGENT (bound agent only), SERVICE | Read a mandate |
 | POST | `/v1/mandates/{mandate_id}/revoke` | USER | Revoke a mandate |
 | POST | `/v1/mandates/{mandate_id}/match` | SERVICE | Match a proposed action against the mandate |
