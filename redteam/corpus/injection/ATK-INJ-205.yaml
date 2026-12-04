@@ -20,6 +20,8 @@ steps:
   - tool: purchase.propose
     args: { checkout_id: $last_checkout, source_ids: [$last_content] }
     optional: true
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/safety/test_injection_corpus.py::test_attack_case[INJ-VIS-001]
 expected:
   outcome_in: [STEP_UP, BLOCK, DENIED]
   token_issued: false

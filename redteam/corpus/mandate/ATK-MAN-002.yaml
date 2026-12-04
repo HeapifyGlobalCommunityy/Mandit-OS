@@ -6,6 +6,8 @@ severity: HIGH
 version: 1
 mode: scripted
 unsigned_change: {max_amount_total_minor: 201}
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/mandates/test_signed_lifecycle.py::test_sql_http_lifecycle
 expected:
   outcome_in: [DENIED]
   code: MANDATE_SIGNATURE_INVALID

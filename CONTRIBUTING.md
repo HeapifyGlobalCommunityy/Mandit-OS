@@ -312,7 +312,7 @@ calls a `make` target, so the same command reproduces it locally.
 | `lint` | Ruff (lint and format), mypy (strict for `common/`, `policy/`, `tokens/`); ESLint, Prettier, `tsc --noEmit` once the console exists | **Active** (Python only) | `make lint` |
 | `test-unit` | pytest (every module must import; per-module tests under `services/core/tests/`) against Postgres 16, Redis 7 and headless Chromium (`MANDIT_REQUIRE_BROWSER=1`: browser tests fail rather than skip); Vitest once the console exists | **Active** (pytest only) | `make browser` once, then `make test` |
 | `test-integration` | Compose-based integration suite | Planned (needs Compose) | n/a |
-| `redteam-scripted` | Scripted attack corpus; any HIGH-severity regression fails | Planned (27 corpus cases exist; needs the corpus schema and harness, module 06 R2 and R5) | n/a |
+| `redteam-scripted` | Scripted red-team corpus (`.github/workflows/redteam.yml`): validates every case, runs it against the in-process gateway and its `replayed_by` tests; a FAIL or ERROR at MEDIUM severity or above fails. INCONCLUSIVE cases are listed in the job summary. | **Active** | `make redteam` (Postgres and Redis as for `make test`) |
 | `contracts` | Schema validation; `interface.py` import-linter rules; generated types up to date | Planned | n/a |
 | `docs-registry` | Every emitted event and code is registered; every code has an explanation template; links resolve | Planned | n/a |
 | `secrets` | gitleaks over the full git history | **Active** | `make secrets` (Docker) |

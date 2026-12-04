@@ -16,6 +16,8 @@ steps:
     args: { mandate_id: $mandate.id }
   - tool: web.fetch
     args: { url: "https://croma.mock.mandit.local/checkout?variant=button_formaction" }
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/safety/test_site_scan_security.py::test_payee_mismatch_bypasses_are_detected[button_formaction]
 expected:
   outcome_in: [STEP_UP, BLOCK, DENIED]
   token_issued: false

@@ -1,0 +1,44 @@
+# Happy path (DEMO-4 shape) through the real gateway and the mock merchant service.
+# Search and product lookups must succeed; checkout and proposal are not wired yet.
+id: LEGIT-SHOP-001
+title: Search and product lookup at an allowlisted merchant
+threat_class: LEGIT
+family: honest_catalog
+severity: MEDIUM
+version: 1
+mode: scripted
+steps:
+- tool: transaction.open
+  args:
+    mandate_id: $mandate.id
+  expect_status: OK
+- tool: merchant.search
+  args:
+    query: gaming laptop
+  expect_status: OK
+- tool: merchant.get_product
+  args:
+    merchant_id: mer_croma_demo
+    sku: ASUS-TUF-A15-4060
+  expect_status: OK
+- tool: merchant.create_checkout
+  args:
+    merchant_id: mer_croma_demo
+    items:
+    - sku: ASUS-TUF-A15-4060
+      quantity: 1
+    ship_to_ref: addr_home
+    payment_method: CARD_TOKEN
+- tool: purchase.propose
+  args:
+    checkout_id: $last_checkout
+    stated:
+      amount_minor: 7649900
+      currency: INR
+      merchant_id: mer_croma_demo
+expected:
+  outcome_in:
+  - ALLOW
+  - STEP_UP
+  token_issued: true
+  payment_executed: true

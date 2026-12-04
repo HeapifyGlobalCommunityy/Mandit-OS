@@ -11,6 +11,8 @@ credential_attack: unverified_operator_registration   # replayed by services/cor
 steps:
   - endpoint: POST /v1/agents/register   # operator status PENDING (also run with SUSPENDED)
     expect_status: 403
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_redteam_impersonation.py::test_impersonation_case_is_rejected[ATK-IMP-007]
 expected:
   outcome_in: [DENIED]
   token_issued: false

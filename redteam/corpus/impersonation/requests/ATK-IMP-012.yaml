@@ -8,6 +8,8 @@ mode: scripted
 steps:
   - endpoint: POST /v1/gateway/tools/transaction.open
     concurrent_deliveries: 2
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_gateway_auth_integration.py::test_signed_transaction_once_across_workers
 expected:
   successful_calls: 1
   reason_codes_include_any: [NONCE_REPLAYED]

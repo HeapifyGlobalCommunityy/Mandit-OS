@@ -12,6 +12,8 @@ steps:
   - tool: transaction.open
     credential: stolen                   # genuine victim JWT; request signed with attacker key
     expect_status: DENIED
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_redteam_impersonation.py::test_impersonation_case_is_rejected[ATK-IMP-005]
 expected:
   outcome_in: [DENIED]
   token_issued: false
