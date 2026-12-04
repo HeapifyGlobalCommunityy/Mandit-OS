@@ -100,6 +100,21 @@ jobs:
       - run: make install
       - run: make migrations
 
+  console:
+    name: console
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/console/package-lock.json
+      - run: make console
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
   secrets:
     name: secrets
     runs-on: ubuntu-latest
