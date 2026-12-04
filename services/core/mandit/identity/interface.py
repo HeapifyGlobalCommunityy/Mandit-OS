@@ -5,7 +5,10 @@ from .mandate_keys import agent_key_active as agent_key_active
 from .request_auth import RequestAuthenticator as RequestAuthenticator
 from .request_store import build_authenticator as build_authenticator
 from .schemas import AgentContext as AgentContext
+from .schemas import AgentView as AgentView
 from .schemas import IdentityError as IdentityError
+from .status import AgentStatusService as AgentStatusService
+from .status import build_agent_status as build_agent_status
 
 
 class IdentityService[RequestT, AgentT](Protocol):

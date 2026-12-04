@@ -22,6 +22,7 @@ from .adapters import (
     load_fixtures,
 )
 from .identity_adapter import GatewayIdentityVerifier
+from .ports import PageFetcher
 from .service import ABLATION_PROFILES, Gateway
 
 PROFILES = ("local", "test", "demo", "cloud")
@@ -41,6 +42,20 @@ def fetch_policy(profile: str) -> EgressPolicy:
     if profile == "cloud":
         return EgressPolicy()
     return EgressPolicy(allowed_ports=MOCK_PORTS, private_host_suffixes=MOCK_PRIVATE_SUFFIXES)
+
+
+def build_page_fetcher(profile: str) -> PageFetcher:
+    """``MANDIT_BROWSER_FETCH=on`` renders pages in headless Chromium (needs ``python -m
+    playwright install chromium``); anything else keeps static HTML over guarded HTTP."""
+    http = GuardedPageFetcher(fetch_policy(profile))
+    choice = os.environ.get("MANDIT_BROWSER_FETCH", "off").strip().lower()
+    if choice == "off":
+        return http
+    if choice != "on":
+        raise RuntimeError(f"MANDIT_BROWSER_FETCH must be 'on' or 'off', not {choice!r}")
+    from .browser import BrowserPageFetcher
+
+    return BrowserPageFetcher(http)
 
 
 @lru_cache(maxsize=4)
@@ -63,7 +78,7 @@ def build_gateway(profile: str) -> Gateway:
         transactions=InMemoryTransactions(events),
         directory=build_merchant_directory(),
         merchants=HttpMerchantClient(),
-        fetcher=GuardedPageFetcher(fetch_policy(profile)),
+        fetcher=build_page_fetcher(profile),
         safety=build_safety_service(profile),
         checkouts=None,
         proposals=Unavailable("Proposals (Team 3)"),

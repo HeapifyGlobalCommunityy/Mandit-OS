@@ -59,6 +59,14 @@ class AgentContext:
 
 `RequestT` and `AgentT` are type parameters because the HTTP framework request type and the agent registry record do not exist yet. The integration layer binds them (for example `IdentityService[starlette.requests.Request, Agent]`). Method names, arguments, return types and error behaviour are as specified above. `AgentContext` and `IdentityError` are published in `identity/schemas.py`; consumers should import them from there rather than keep local copies.
 
+`verify_request` is implemented by `RequestAuthenticator` (`build_authenticator()`), and `get_agent` and `is_active` by `AgentStatusService` (`build_agent_status()`), all exported from `identity/interface.py`. For `AgentStatusService`, `AgentT` is `AgentView`: the agent record and all its keys, public JWK members only.
+
+| Method | Behaviour |
+|---|---|
+| `get_agent(agent_id)` | Returns the agent in any status. Unknown or malformed ID: `IdentityError("NOT_FOUND")` |
+| `is_active(agent_id, key_id=None)` | `True` only if the agent is `ACTIVE`, its operator is `VERIFIED` and, if `key_id` is given, the key belongs to the agent and is `ACTIVE` (the status checks of §5.3 step 5). Unknown or malformed IDs return `False` |
+| Both | Read the registry on every call (no cache). An unreadable registry raises `IdentityError("DEPENDENCY_UNAVAILABLE")`; neither method answers without reading current state |
+
 ```python
 # services/core/mandit/mandates/interface.py
 class MandateService(Protocol):

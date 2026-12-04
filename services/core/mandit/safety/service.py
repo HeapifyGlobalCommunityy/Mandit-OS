@@ -8,7 +8,7 @@ from typing import cast
 
 from mandit.grounding.service import build_merchant_directory
 
-from .content import InMemoryContentStore, InMemoryEventSink, SafetyServiceImpl
+from .content import ContentStore, InMemoryContentStore, InMemoryEventSink, SafetyServiceImpl
 from .injection import InjectionFirewall, load_firewall_config
 from .site_scan import (
     FixtureReputationStore,
@@ -96,18 +96,43 @@ def build_firewall() -> InjectionFirewall:
     return InjectionFirewall(load_firewall_config())
 
 
+STORE_ENV = "MANDIT_SAFETY_STORE"
+
+
+def build_content_store() -> ContentStore:
+    """``MANDIT_SAFETY_STORE=postgres`` stores content in ``DATABASE_URL``; anything else (the
+    default) keeps it in process memory, so teammates without PostgreSQL can still run the module.
+    """
+    choice = os.environ.get(STORE_ENV, "memory").strip().lower()
+    if choice == "memory":
+        return InMemoryContentStore()
+    if choice != "postgres":
+        raise RuntimeError(f"{STORE_ENV} must be 'memory' or 'postgres', not {choice!r}")
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError(f"{STORE_ENV}=postgres needs DATABASE_URL")
+    # Imported here so the in-memory path does not need a database driver.
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from .content.sql_store import SqlContentStore
+
+    engine = create_async_engine(url, pool_pre_ping=True)
+    return SqlContentStore(async_sessionmaker(engine, expire_on_commit=False))
+
+
 @lru_cache(maxsize=4)
 def build_safety_service(profile: Profile) -> SafetyServiceImpl:
-    """Phase 1 wiring: in-memory content store and event sink.
+    """Content store per ``MANDIT_SAFETY_STORE`` (memory by default, or PostgreSQL).
 
-    Refused in the cloud profile until the SQLAlchemy store (migration 0002 tables) and the Team 5
-    evidence adapter exist: records and ledger events must not silently live in process memory.
+    The PostgreSQL store writes records and their ledger events to Team 5's outbox in one
+    transaction. Still refused in the cloud profile until SERVICE authentication protects the
+    safety routes (Team 1).
     """
     if profile == "cloud":
-        raise RuntimeError("safety service has no persistent store or evidence adapter yet")
+        raise RuntimeError("safety routes have no SERVICE authentication yet")
     return SafetyServiceImpl(
         site_scanner=build_site_scanner(profile),
         firewall=build_firewall(),
-        store=InMemoryContentStore(),
+        store=build_content_store(),
         events=InMemoryEventSink(),
     )

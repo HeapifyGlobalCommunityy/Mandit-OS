@@ -13,3 +13,5 @@ httpx>=0.27
 uvicorn>=0.30
 http-message-signatures>=2.2,<3
 redis>=5,<7
+# Browser fetch worker (MANDIT_BROWSER_FETCH=on). The browser itself: make browser
+playwright>=1.49,<2

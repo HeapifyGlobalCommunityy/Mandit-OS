@@ -157,6 +157,7 @@ _DISPLAY = r"^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$"
 ID_PATTERN = {
     "op": re.compile(r"op_[0-9A-Za-z]{1,64}"),
     "agt": re.compile(r"agt_[0-9A-Za-z]{1,64}"),
+    "akey": re.compile(r"akey_[0-9A-Za-z]{1,64}"),
 }
 
 LegalName = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=_DISPLAY)]

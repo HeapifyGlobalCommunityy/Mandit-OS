@@ -34,7 +34,7 @@ from ..interface import (
 from ..site_scan import SiteScanner, SiteScanResult
 from ..site_scan.domains import InvalidScanTarget, is_owned, normalize_host, parse_target
 from .classify import classify
-from .store import ContentStore, EventSink, ScanReport
+from .store import ContentStore, EventSink, PendingEvent, ScanReport
 
 MAX_RAW_BYTES = 5 * 1024 * 1024
 HTML_MIME = ("text/html", "application/xhtml+xml")
@@ -79,12 +79,22 @@ class SafetyServiceImpl:
         text = req.raw.decode("utf-8", errors="replace")
 
         # CPU-bound and potentially slow on hostile input: keep it off the event loop.
+        rendered = req.rendered
         injection: InjectionReport = await asyncio.to_thread(
-            self._fw.scan, text, mime, disabled=disabled_detectors
+            self._fw.scan,
+            text,
+            mime,
+            disabled=disabled_detectors,
+            hidden_marker=rendered.hidden_marker if rendered else None,
         )
         # Checkout-integrity checks need page HTML; other sources still get the domain-level checks.
         html = text if req.source_type == "WEB_PAGE" and mime in HTML_MIME else None
-        site: SiteScanResult = await self._site.scan(req.url, html, disabled=disabled_site)
+        site: SiteScanResult = await self._site.scan(
+            req.url,
+            html,
+            disabled=disabled_site,
+            script_changes=rendered.script_changes if rendered else (),
+        )
 
         content_id = new_id("cnt")
         scan_id = new_id("scn")
@@ -119,56 +129,61 @@ class SafetyServiceImpl:
             detectors_enabled=(*site.detectors_enabled, *injection.detectors_enabled),
             created_at=fetched_at,
         )
-        await self._store.put(record, report, req.raw)
-
         # Payloads follow the event catalogue (modules/05 section 12).
-        await self._events.emit(
-            "CONTENT_SEEN",
-            req.transaction_id,
-            {
-                "content_id": content_id,
-                "tool_call_id": req.tool_call_id,
-                "source_type": req.source_type,
-                "source_url": req.url,
-                "domain": host.ascii,
-                "content_hash": content_hash,
-                "classification": record.classification,
-                "fetched_at": fetched_at.isoformat().replace("+00:00", "Z"),
-            },
-        )
-        await self._events.emit(
-            "SITE_SCANNED",
-            req.transaction_id,
-            {
-                "content_id": content_id,
-                "scan_id": scan_id,
-                "domain": host.ascii,
-                "site_risk_score": report.site_risk_score,
-                "site_risk_level": report.site_risk_level,
-                "signals": [s["code"] for s in report.site_signals],
-                "scanner_version": report.scanner_version,
-            },
-        )
-        if injection.injection_detected:
-            await self._events.emit(
-                "INJECTION_DETECTED",
-                req.transaction_id,
+        events = [
+            PendingEvent(
+                "CONTENT_SEEN",
+                {
+                    "content_id": content_id,
+                    "tool_call_id": req.tool_call_id,
+                    "source_type": req.source_type,
+                    "source_url": req.url,
+                    "domain": host.ascii,
+                    "content_hash": content_hash,
+                    "classification": record.classification,
+                    "fetched_at": fetched_at.isoformat().replace("+00:00", "Z"),
+                },
+            ),
+            PendingEvent(
+                "SITE_SCANNED",
                 {
                     "content_id": content_id,
                     "scan_id": scan_id,
-                    "severity": injection.severity,
-                    "findings": [
-                        {
-                            "technique": f.technique,
-                            "severity": f.severity,
-                            "targets": list(f.targets),
-                            "finding_id": f.finding_id,
-                        }
-                        for f in injection.findings
-                    ],
-                    "detectors_enabled": list(injection.detectors_enabled),
+                    "domain": host.ascii,
+                    "site_risk_score": report.site_risk_score,
+                    "site_risk_level": report.site_risk_level,
+                    "signals": [s["code"] for s in report.site_signals],
+                    "scanner_version": report.scanner_version,
                 },
+            ),
+        ]
+        if injection.injection_detected:
+            events.append(
+                PendingEvent(
+                    "INJECTION_DETECTED",
+                    {
+                        "content_id": content_id,
+                        "scan_id": scan_id,
+                        "severity": injection.severity,
+                        "findings": [
+                            {
+                                "technique": f.technique,
+                                "severity": f.severity,
+                                "targets": list(f.targets),
+                                "finding_id": f.finding_id,
+                            }
+                            for f in injection.findings
+                        ],
+                        "detectors_enabled": list(injection.detectors_enabled),
+                    },
+                )
             )
+        # A transactional store writes the record and its events in one commit (evidence before
+        # action, modules/05 section 5.3); the in-memory store leaves the events to the sink.
+        await self._store.put(record, report, req.raw, events)
+        if not getattr(self._store, "writes_events", False):
+            for event in events:
+                await self._events.emit(event.event_type, req.transaction_id, event.payload)
 
         return ContentReport(
             record=record,
