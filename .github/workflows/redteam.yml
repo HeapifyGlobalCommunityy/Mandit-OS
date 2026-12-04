@@ -1,0 +1,57 @@
+# Scripted red-team corpus on every pull request to main (modules/06 section 9).
+# A FAIL or ERROR in any case of MEDIUM severity or above fails the build. INCONCLUSIVE cases
+# (decision path not wired yet) are reported in the job summary, never counted as blocked.
+name: Red team
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redteam-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  redteam-scripted:
+    name: redteam-scripted
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: mandit
+          POSTGRES_DB: mandit_r4_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Synthetic CI-only credentials for a throwaway container; not a secret.
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:mandit@localhost:5432/mandit_r4_test
+      TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: make install
+      - run: make redteam REDTEAM_REPORT=redteam-report/scripted.json
+      - name: Job summary
+        if: always()
+        run: cat redteam-report/scripted.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: redteam-scripted-report
+          path: redteam-report/
