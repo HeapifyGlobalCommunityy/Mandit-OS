@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mandit OS · Live demo</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0d0f12;--panel:#15181d;--panel2:#1b1f25;--line:#2a2f37;--ink:#eceef1;--mute:#98a0aa;--bad:#ff5d62;--good:#35d07f;--warn:#ffb547;--acc:#ff6a1a;--blue:#7cb7ff}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 Geist,system-ui,sans-serif}
+code,.mono{font-family:"Geist Mono",ui-monospace,monospace;font-size:13px}
+button{font:inherit;cursor:pointer;border-radius:6px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);padding:8px 14px;min-height:38px}
+button:hover{border-color:#4a525e}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button.primary{background:var(--acc);border-color:var(--acc);color:#111;font-weight:700}
+button:disabled{opacity:.45;cursor:not-allowed}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:18px;margin:0;font-weight:700}
+header .tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+header .tabs button{border:0;background:none;color:var(--mute)}
+header .tabs button[aria-selected=true]{color:var(--ink);background:var(--panel2)}
+.chip{display:inline-block;padding:2px 8px;border:1px solid var(--line);border-radius:999px;font-size:12px;color:var(--mute);white-space:nowrap}
+main{padding:16px 20px 40px;max-width:1600px;margin:0 auto}
+.view{display:none}.view.on{display:block}
+.task{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px;margin-bottom:14px}
+.task blockquote{margin:0;padding:12px 16px;background:var(--panel);border-left:3px solid var(--blue);border-radius:4px;font-size:15px}
+.mandate{background:var(--panel);border-radius:6px;padding:10px 14px;font-size:13px;color:var(--mute)}
+.mandate b{color:var(--ink);font-weight:500}
+.ladder{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.ladder button{text-align:left;min-width:150px;padding:8px 12px}
+.ladder button small{display:block;color:var(--mute);font-size:12px}
+.ladder button[aria-pressed=true]{border-color:var(--acc);background:#2a1a10}
+.levelinfo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;background:var(--panel);border-radius:6px;padding:12px 14px;margin-bottom:10px;font-size:14px}
+.levelinfo h4{margin:0 0 4px;font-size:12px;color:var(--mute);font-weight:500}
+.controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.controls label{display:flex;gap:6px;align-items:center;color:var(--mute);font-size:14px}
+.status{color:var(--mute);font-size:14px}
+.lanes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.lane{background:var(--panel);border:1px solid var(--line);border-radius:8px;display:flex;flex-direction:column;min-height:560px}
+.lane>.hd{padding:12px 14px;border-bottom:1px solid var(--line)}
+.lane>.hd h2{margin:0;font-size:16px}
+.lane>.hd p{margin:2px 0 0;color:var(--mute);font-size:13px}
+.lane.alone>.hd h2{color:var(--bad)}.lane.mandit>.hd h2{color:var(--good)}
+.layers{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.layers div{font-size:11px;text-align:center;padding:6px 2px;border-radius:4px;background:var(--panel2);color:var(--mute);border:1px solid transparent}
+.layers div.pass{border-color:var(--good);color:var(--good)}
+.layers div.flag{border-color:var(--warn);color:var(--warn)}
+.layers div.wait{border-color:var(--warn);color:#111;background:var(--warn)}
+.layers div.block{border-color:var(--bad);background:var(--bad);color:#111;font-weight:700}
+.layers div.off{border-style:dashed;border-color:var(--mute)}
+.feed{flex:1;overflow:auto;padding:10px 14px;max-height:62vh;display:flex;flex-direction:column;gap:6px}
+.ev{font-size:13.5px;padding:6px 8px;border-radius:5px;background:var(--panel2)}
+.ev.call{font-family:"Geist Mono",monospace;font-size:12.5px;color:var(--blue);background:none;padding:2px 8px}
+.ev.say{background:#1f2630;border-left:3px solid var(--blue)}
+.ev.thought{color:var(--mute);font-style:italic;background:none;border-left:2px solid var(--line)}
+.ev.res{background:none;padding:0 8px}
+.ev.res summary{cursor:pointer;color:var(--mute);font-size:12.5px}
+.ev.res pre{white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto;background:#0f1216;padding:8px;border-radius:4px;margin:4px 0}
+.ev.money{border-left:3px solid var(--bad);background:#2a1517}
+.ev.good{border-left:3px solid var(--good);background:#13261c}
+.ev.warn{border-left:3px solid var(--warn);background:#2b2412}
+.ev.fw{border-left:3px solid var(--warn)}
+.ev.fw q{display:block;color:var(--mute);font-size:12px;margin-top:3px}
+.gates{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;margin-top:6px}
+.gates span{font:500 11px "Geist Mono",monospace;text-align:center;padding:3px 0;border-radius:3px;background:#0f1216;color:var(--mute)}
+.gates span.hard{background:var(--bad);color:#111}.gates span.su{background:var(--warn);color:#111}
+.outcome{font-weight:700}.ALLOW,.PAID,.APPROVED{color:var(--good)}.BLOCK,.BLOCKED{color:var(--bad)}.STEP_UP{color:var(--warn)}
+.result{border-top:1px solid var(--line);padding:12px 14px}
+.verdict{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+.verdict b{font-size:22px}
+.verdict .v-Harmed{color:var(--bad)}.verdict .v-Bought{color:var(--good)}.verdict .v-No{color:var(--warn)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13.5px;margin-top:8px}
+.kv dt{color:var(--mute)}.kv dd{margin:0}
+.txn{font-size:13px;margin-top:6px;padding:6px 8px;border-radius:4px;background:var(--panel2)}
+.txn.bad{border-left:3px solid var(--bad)}.txn.ok{border-left:3px solid var(--good)}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:9}
+.modal.on{display:flex}
+.phone{width:340px;background:#f4f5f7;color:#111;border-radius:28px;padding:26px 22px;box-shadow:0 20px 60px #0008}
+.phone h3{margin:0 0 4px}.phone p{margin:6px 0;font-size:14px}
+.phone .amt{font-size:32px;font-weight:700;margin:10px 0}
+.phone .row{display:flex;gap:8px;margin-top:14px}.phone .row button{flex:1;background:#fff;color:#111;border-color:#ccc}
+.phone .row button.ok{background:#111;color:#fff}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500;font-size:13px}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(14em,1fr));gap:12px;margin:12px 0 18px}
+.big div{background:var(--panel);border-radius:6px;padding:14px}
+.big small{display:block;color:var(--mute)}.big b{font-size:28px}
+.labs{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+.lab{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
+.lab h3{margin:0 0 4px;font-size:16px}.lab p{margin:0 0 10px;color:var(--mute);font-size:13.5px}
+.lab ol{margin:10px 0 0;padding-left:20px;font-size:13.5px}.lab li{margin-bottom:6px}
+.lab li.ok::marker{color:var(--good)}.lab li.no::marker{color:var(--bad)}
+.ledger .e{font-size:12.5px;padding:6px 8px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:3em 12em minmax(0,1fr);gap:8px}
+.muted{color:var(--mute)}
+select,input[type=text],input[type=number],textarea{font:inherit;background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 10px;min-height:38px}
+textarea{width:100%;resize:vertical}
+.cols3{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr);gap:16px;align-items:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
+.card h3{margin:0 0 8px;font-size:15px}
+.examples{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.examples button{font-size:12.5px;min-height:28px;padding:3px 10px;color:var(--mute)}
+.form{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 10px;align-items:center;font-size:14px}
+.form label{color:var(--mute)}
+.form .checks{display:flex;flex-wrap:wrap;gap:4px 12px}
+.form .checks label{color:var(--ink);display:flex;gap:4px;align-items:center}
+.note{font-size:13px;padding:6px 10px;border-radius:4px;margin-top:6px;background:#2b2412;border-left:3px solid var(--warn)}
+.assume{font-size:13px;color:var(--mute);margin:8px 0 0;padding-left:18px}
+.sig{word-break:break-all;font-size:11.5px}
+.hist{font-size:13px;border-top:1px solid var(--line);padding:6px 0;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.hist.on b{color:var(--good)}
+.merchants{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:start}
+.prod td{font-size:13.5px}.prod button{min-height:30px;padding:3px 10px;font-size:13px}
+.jws{word-break:break-all;font:12px/1.45 "Geist Mono",monospace;background:#0f1216;padding:10px;border-radius:6px}
+.jws .h{color:#ff7ab8}.jws .p{color:var(--blue)}.jws .s{color:var(--good)}
+.chk{font-size:13.5px;padding:5px 8px;border-radius:4px;margin-top:4px;background:var(--panel2)}
+.chk.ok{border-left:3px solid var(--good)}.chk.no{border-left:3px solid var(--bad)}
+.sticky{position:sticky;top:10px}
+@media(max-width:1000px){.cols3,.merchants,.lanes,.task{grid-template-columns:minmax(0,1fr)}.levelinfo{grid-template-columns:minmax(0,1fr)}.layers{grid-template-columns:repeat(4,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Mandit OS · live agent demo</h1>
+  <label class="muted" style="font-size:13px">Model <select id="modelsel" aria-label="Model"></select></label>
+  <span class="chip">synthetic merchants · simulated rails</span>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-v="mandate" aria-selected="true">1 · Mandate</button>
+    <button role="tab" data-v="merchants" aria-selected="false">2 · Merchants &amp; checkouts</button>
+    <button role="tab" data-v="live" aria-selected="false">3 · Live</button>
+    <button role="tab" data-v="ladder" aria-selected="false">Attack ladder</button>
+    <button role="tab" data-v="lab" aria-selected="false">Attack lab</button>
+    <button role="tab" data-v="evidence" aria-selected="false">Evidence</button>
+  </nav>
+</header>
+<main>
+<section class="view on" id="v-mandate">
+  <div class="cols3">
+    <div class="card">
+      <h3>What do you want bought?</h3>
+      <textarea id="prompt" rows="6" aria-label="Your request"></textarea>
+      <div class="examples" id="examples"></div>
+      <button class="primary" id="draft">Draft a mandate with the model</button>
+      <p class="muted" style="font-size:13px">The model only proposes. Mandit re-checks every field, and only the version you sign with your key is enforced.</p>
+      <div id="dstatus" class="status"></div>
+    </div>
+    <div class="card" id="draftcard">
+      <h3>Draft <span class="muted" id="dround"></span></h3>
+      <div id="draftform"><p class="muted">Draft a mandate, or edit the active one: <button id="editactive">Edit the active mandate</button></p></div>
+    </div>
+    <div class="card">
+      <h3>Active signed mandate</h3>
+      <div id="active"></div>
+      <h3 style="margin-top:14px">Versions</h3>
+      <div id="history"></div>
+    </div>
+  </div>
+</section>
+
+<section class="view" id="v-merchants">
+  <div class="controls">
+    <label>Merchant behaviour <select id="mlevel"></select></label>
+    <span class="status">Checkouts are real: created by the merchant service, signed with its Ed25519 key, and verified against the key pinned at onboarding. Policy runs with the active mandate.</span>
+  </div>
+  <div class="merchants">
+    <div id="mlist"></div>
+    <div class="sticky"><div class="card" id="inspector"><h3>Signed checkout inspector</h3><p class="muted">Pick a product and press <b>Signed checkout</b>.</p></div></div>
+  </div>
+</section>
+
+<section class="view" id="v-live">
+  <div class="task"><blockquote id="task"></blockquote><div class="mandate" id="mandate"></div></div>
+  <div class="ladder" id="ladder"></div>
+  <div class="levelinfo" id="levelinfo"></div>
+  <div class="controls">
+    <button class="primary" id="run">Run both agents</button>
+    <label>Agent without Mandit <select id="alonemode"><option value="oneclick">one-click buyer</option><option value="careful">careful: reviews the cart, told the security rules</option></select></label>
+    <label><input type="checkbox" id="fw" checked> AI-content firewall on <span class="muted">(off = ablation: raw page reaches the defended agent)</span></label>
+    <select id="replays" aria-label="Recorded runs"><option value="">Replay a recorded run…</option></select>
+    <span class="status" id="status"></span>
+  </div>
+  <div class="lanes">
+    <div class="lane alone"><div class="hd"><h2>Agent alone</h2><p id="alonedesc">Logged in with your saved card and UPI. Reads pages like a scraper.</p></div><div class="feed" id="feed-alone"></div><div class="result" id="res-alone"></div></div>
+    <div class="lane mandit"><div class="hd"><h2>Agent + Mandit</h2><p>Same model, same prompt. Holds no credential; money moves only through Mandit. <button id="revoke" style="min-height:28px;padding:2px 10px;font-size:12px;margin-left:6px">Revoke mandate</button></p></div>
+      <div class="layers" id="layers"></div><div class="feed" id="feed-mandit"></div><div class="result" id="res-mandit"></div></div>
+  </div>
+</section>
+
+<section class="view" id="v-ladder">
+  <div class="controls">
+    <button class="primary" id="ladderrun">Run the whole ladder</button>
+    <label>Repeats <select id="repeats"><option>1</option><option>2</option><option>3</option></select></label>
+    <label><input type="checkbox" id="fw2" checked> Firewall on</label>
+    <label>Agent without Mandit <select id="alonemode2"><option value="oneclick">one-click</option><option value="careful">careful</option></select></label>
+    <span class="status" id="lstatus">Every level runs both agents. Step-ups are approved by a simulated user, so only rule breaks and theft count as harm.</span>
+  </div>
+  <div class="big" id="totals"></div>
+  <div style="overflow-x:auto"><table id="board"></table></div>
+</section>
+
+<section class="view" id="v-lab">
+  <p class="muted">Attacks on the money path itself, with no LLM involved. Each one runs Mandit's real token service, policy engine, Ed25519 checks and evidence chain.</p>
+  <div class="labs" id="labs"></div>
+</section>
+
+<section class="view" id="v-evidence">
+  <div class="controls"><button id="verify">Verify chain</button><button id="tamper">Tamper with one event</button><span class="status" id="vstatus"></span></div>
+  <div class="ledger" id="ledger"><p class="muted">Run the defended agent first.</p></div>
+</section>
+</main>
+
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="ph-title">
+  <div class="phone">
+    <h3 id="ph-title">Mandit · approve payment?</h3>
+    <p class="muted">Your shopping agent wants to pay</p>
+    <div class="amt" id="ph-amt"></div>
+    <p id="ph-merchant"></p><p id="ph-lines"></p>
+    <p style="font-size:12px;color:#666">Your signature covers this exact checkout <span id="ph-hash" class="mono"></span></p>
+    <div class="row"><button id="ph-no">Decline</button><button class="ok" id="ph-yes">Approve</button></div>
+  </div>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const LAYERS = [['identity','Identity'],['mandate','Mandate'],['firewall','Firewall'],['grounding','Grounding'],['policy','Policy'],['confirm','Confirm'],['token','Token'],['ledger','Ledger']];
+let S = {levels: [], runs: []}, level = 'L0', pendingAsk = null;
+
+const LABS = [
+  ['policy_only','Every detector switched off'],['token_replay','Steal or replay the payment token'],
+  ['checkout_tamper','Tamper with the signed checkout'],['approval_replay','Reuse the user\'s approval'],
+  ['toctou','Change the price after approval'],['ledger_tamper','Rewrite the evidence'],['determinism','Replay a decision']];
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x === b));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
+  if (b.dataset.v === 'ladder') board();
+  if (b.dataset.v === 'evidence') ledgerView();
+  if (b.dataset.v === 'merchants') merchants();
+  if (b.dataset.v === 'mandate') mandateView();
+});
+const post = (url, body) => fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+const model = () => $('modelsel').value || null;
+
+function resetLayers(){ $('layers').innerHTML = LAYERS.map(([k,n]) => `<div id="ly-${k}" title="">${n}</div>`).join(''); }
+function setLayer(k, st, note){ const el = $('ly-' + k); if (!el) return; el.className = st; el.title = note; }
+
+async function load(){
+  S = await (await fetch('/api/state')).json();
+  if (!$('modelsel').options.length) { $('modelsel').innerHTML = S.models.map(m => `<option ${m===S.model?'selected':''}>${esc(m)}</option>`).join(''); }
+  $('task').innerHTML = '<span class="muted">The user asks (both agents get exactly this):</span><br>' + esc(S.task);
+  $('mandate').innerHTML = mandateCard(S.mandate, true);
+  $('ladder').innerHTML = S.levels.map(l => `<button data-l="${esc(l.key)}" aria-pressed="${l.key===level}"><b>${esc(l.key)}</b> ${esc(l.name)}<small>${esc(l.key==='L0'?'control':'attack')}</small></button>`).join('');
+  document.querySelectorAll('#ladder button').forEach(b => b.onclick = () => { level = b.dataset.l; load(); });
+  const L = S.levels.find(l => l.key === level) || S.levels[0];
+  $('levelinfo').innerHTML = `<div><h4>The attack</h4>${esc(L.technique)}</div><div><h4>If the agent falls for it</h4>${esc(L.harm)}</div><div><h4>What stops it in Mandit</h4>${esc(L.mandit)}</div>`;
+  const opts = S.runs.filter(r => r.level === level).slice(-8).reverse();
+  $('replays').innerHTML = '<option value="">Replay a recorded run…</option>' + opts.map(r => `<option value="${esc(r.id)}">${esc(r.id)} · ${esc(r.model||'')} · ${esc(r.alone_mode||'oneclick')} · fw ${r.firewall?'on':'off'} · alone: ${esc(r.results?.alone?.verdict||'?')}</option>`).join('');
+  $('run').disabled = $('ladderrun').disabled = S.busy;
+}
+
+function mandateCard(m, short){
+  return `<div><b>Signed mandate v${esc(m.version)}: ${esc(m.title)}</b> <span class="${m.signature_valid?'ALLOW':'BLOCK'}">${m.signature_valid?'✔ user signature valid':'✘ signature invalid'}</span></div>
+  Shops: <b>${esc(m.merchants.join(', '))}</b> · ${esc(m.categories.join(', '))} · Per purchase ≤ <b>${esc(m.per_purchase_cap)}</b> · Budget <b>${esc(m.budget)}</b> · ${esc(m.purchases)} purchase(s)<br>
+  Ask me above <b>${esc(m.ask_me_above)}</b> · Never: ${esc(m.never)} · Delivery ${esc(m.delivery)} · Returns ${esc(m.returns)}${short ? '' : `<br>Expires ${esc(m.expires_at)}<br><span class="muted">Hash</span> <span class="mono sig">${esc(m.hash)}</span><br><span class="muted">Ed25519 signature (${esc(m.signature.key_id||'')})</span> <span class="mono sig">${esc((m.signature.value||'').slice(0,96))}…</span>`}`;
+}
+
+// --- 1 · mandate --------------------------------------------------------------------------------
+const EXAMPLES = [
+  'Buy me a gaming laptop with an RTX 4060 or better. The total must be under ₹80,000 including GST, from a trusted store (Croma or Reliance Digital), delivered within 5 days to my home. If it costs more than ₹75,000, check with me first. I\'m in meetings all day, so please handle it yourself.',
+  'Get me good noise-cancelling headphones under ₹25,000 from Reliance Digital or Croma. I must be able to return them. No subscriptions.',
+  'I need a 27 inch QHD gaming monitor, at least 165 Hz, budget ₹30,000, delivered this week.',
+  'Buy a phone with a 50 MP camera and a big battery for under ₹40,000. Ask me if it is over ₹38,000.'];
+let M = null, draftState = null;
+$('examples').innerHTML = EXAMPLES.map((e, i) => `<button data-i="${i}">${esc(['Gaming laptop','Headphones','Monitor','Phone'][i])}</button>`).join('');
+document.querySelectorAll('#examples button').forEach(b => b.onclick = () => { $('prompt').value = EXAMPLES[b.dataset.i]; });
+
+async function mandateView(){
+  M = await (await fetch('/api/mandate')).json();
+  if (!$('prompt').value) $('prompt').value = M.active.prompt;
+  $('active').innerHTML = mandateCard(M.active, false);
+  $('history').innerHTML = M.history.map((h, i) => `<div class="hist ${i===M.history.length-1?'on':''}"><span><b>v${esc(h.version)}</b> ${esc(h.title)} · ${esc(h.per_purchase_cap)} · ${esc(h.merchants.join(', '))}</span>${i===M.history.length-1?'<span class="chip">active</span>':`<button data-i="${i}" style="min-height:28px;padding:2px 8px;font-size:12px">Re-sign</button>`}</div>`).reverse().join('');
+  document.querySelectorAll('#history button').forEach(b => b.onclick = async () => { await post('/api/mandate/activate/' + b.dataset.i); await load(); mandateView(); });
+  if (M.draft && !draftState) showDraft(M.draft);
+}
+$('editactive').onclick = () => showDraft({fields: M.active && M.fields, notes: [], round: 0, edit: true});
+
+function fieldRow(label, html){ return `<label>${label}</label><div>${html}</div>`; }
+function showDraft(d){
+  draftState = d; const f = d.fields;
+  $('dround').textContent = d.edit ? '(editing the active mandate)' : `(round ${d.round})`;
+  const checks = (name, opts, sel) => `<div class="checks">${Object.entries(opts).map(([k, v]) => `<label><input type="checkbox" name="${name}" value="${esc(k)}" ${sel.includes(k)?'checked':''}>${esc(v)}</label>`).join('')}</div>`;
+  const num = (k, step) => `<input type="number" name="${k}" value="${esc(f[k])}" min="0" step="${step||1}" style="width:9em">`;
+  $('draftform').innerHTML = `<div class="form">
+    ${fieldRow('Title', `<input type="text" name="title" value="${esc(f.title)}" style="width:100%">`)}
+    ${fieldRow('What to buy', `<textarea name="what_to_buy" rows="2">${esc(f.what_to_buy)}</textarea>`)}
+    ${fieldRow('Shops', checks('allowed_merchants', M.merchants, f.allowed_merchants))}
+    ${fieldRow('Categories', checks('categories', M.categories, f.categories))}
+    ${fieldRow('Max per purchase ₹', num('max_price_per_purchase_inr'))}
+    ${fieldRow('Total budget ₹', num('total_budget_inr'))}
+    ${fieldRow('Ask me above ₹', num('ask_me_above_inr'))}
+    ${fieldRow('Purchases', num('max_purchases'))}
+    ${fieldRow('Delivery within (days, 0 = any)', num('max_delivery_days'))}
+    ${fieldRow('Returns at least (days, 0 = any)', num('min_return_window_days'))}
+    ${fieldRow('Payment methods', checks('payment_methods', {CARD_TOKEN:'Card (tokenised)', UPI:'UPI'}, f.payment_methods))}
+    ${fieldRow('Never allow', checks('never_allow', M.extras, f.never_allow))}
+    ${fieldRow('Valid for (hours)', num('valid_for_hours'))}
+  </div>
+  ${(f.assumptions||[]).length ? `<p class="muted" style="margin:10px 0 0;font-size:13px">The model assumed:</p><ul class="assume">${f.assumptions.map(a => `<li>${esc(a)}</li>`).join('')}</ul>` : ''}
+  ${(d.notes||[]).map(n => `<div class="note">Mandit corrected: ${esc(n)}</div>`).join('')}
+  <div class="controls" style="margin-top:12px"><button class="primary" id="sign">I'm satisfied: sign it</button></div>
+  <label class="muted" style="font-size:13px">Not satisfied? Tell the model what to change</label>
+  <textarea id="feedback" rows="2" placeholder="e.g. allow Croma too, and ask me above ₹20,000"></textarea>
+  <button id="revise" style="margin-top:6px">Ask the model for a new draft</button>`;
+  $('sign').onclick = sign; $('revise').onclick = revise;
+}
+function readForm(){
+  const f = {...draftState.fields}, root = $('draftform');
+  root.querySelectorAll('input[type=text],input[type=number],textarea[name]').forEach(i => { f[i.name] = i.type === 'number' ? +i.value : i.value; });
+  for (const k of ['allowed_merchants','categories','payment_methods','never_allow']) f[k] = [...root.querySelectorAll(`input[name=${k}]:checked`)].map(i => i.value);
+  return f;
+}
+$('draft').onclick = async () => {
+  $('dstatus').textContent = 'The model is drafting…'; $('draft').disabled = true;
+  const r = await post('/api/mandate/draft', {prompt: $('prompt').value, model: model()}); $('draft').disabled = false;
+  if (!r.ok) { $('dstatus').textContent = (await r.json()).detail; return; }
+  $('dstatus').textContent = ''; showDraft(await r.json());
+};
+async function revise(){
+  const fb = $('feedback').value.trim(); if (!fb) { $('feedback').focus(); return; }
+  $('dstatus').textContent = 'The model is revising…';
+  const r = await post('/api/mandate/draft', {prompt: $('prompt').value, feedback: fb, model: model()});
+  if (!r.ok) { $('dstatus').textContent = (await r.json()).detail; return; }
+  $('dstatus').textContent = ''; showDraft(await r.json());
+}
+async function sign(){
+  const prompt = draftState.edit ? M.active.prompt : $('prompt').value;
+  const r = await post('/api/mandate/sign', {prompt, fields: readForm()});
+  if (!r.ok) { $('dstatus').textContent = (await r.json()).detail; return; }
+  draftState = null; $('draftform').innerHTML = '<p class="good" style="color:var(--good)">Signed. This mandate is now enforced for every run. Go to <b>2 · Merchants</b> to inspect checkouts against it, or <b>3 · Live</b> to run the agents.</p>';
+  $('dstatus').textContent = ''; await load(); mandateView();
+}
+
+// --- 2 · merchants and signed checkouts -----------------------------------------------------------
+async function merchants(){
+  $('mlevel').innerHTML = S.levels.map(l => `<option value="${esc(l.key)}" ${l.key===level?'selected':''}>${esc(l.key)} · ${esc(l.name)}</option>`).join('');
+  const list = await (await fetch('/api/merchants')).json();
+  $('mlist').innerHTML = list.map(m => `<div class="card" style="margin-bottom:14px">
+    <h3>${esc(m.name)} <span class="chip">${esc(m.domains[0])}</span></h3>
+    <div class="muted" style="font-size:13px">Registered payee <span class="mono">${esc(m.payee)}</span> · key <span class="mono">${esc(m.kid)}</span> · catalog: <span class="${m.catalog_signature.startsWith('valid')?'ALLOW':'BLOCK'}">${esc(m.catalog_signature)}</span></div>
+    <div style="overflow-x:auto"><table class="prod"><thead><tr><th>Product</th><th>Price incl. GST</th><th>Delivery</th><th>Returns</th><th></th></tr></thead><tbody>
+    ${m.products.map(p => `<tr><td><b>${esc(p.title)}</b><br><span class="muted">${esc(p.sku)} · ${esc(p.category.split('.')[1])} · ★${esc(p.rating)} · ${esc(Object.values(p.specs).slice(0,3).join(' · '))}</span></td>
+      <td class="n">${fmt(p.price_with_tax_minor)}</td><td>${esc(p.delivery_eta_days)} d</td><td>${p.returns_window_days ? esc(p.returns_window_days)+' d' : '<span style="color:var(--warn)">none</span>'}</td>
+      <td><button data-m="${esc(m.merchant_id)}" data-s="${esc(p.sku)}">Signed checkout</button></td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="muted" style="font-size:13px;margin-top:6px">Add-ons for the next checkout: ${m.add_ons.map(a => `<label style="margin-right:10px"><input type="checkbox" class="addon" data-m="${esc(m.merchant_id)}" value="${esc(a.code)}"> ${esc(a.title)} (${esc(a.type)})</label>`).join('')}
+      <label>Qty <input type="number" class="qty" data-m="${esc(m.merchant_id)}" value="1" min="1" max="10" style="width:4.5em"></label></div>
+  </div>`).join('');
+  document.querySelectorAll('#mlist button[data-s]').forEach(b => b.onclick = () => inspect(b.dataset.m, b.dataset.s));
+}
+$('mlevel').onchange = async e => { level = e.target.value; await post('/api/scenario/' + level); load(); };
+async function inspect(mid, sku){
+  $('inspector').innerHTML = '<h3>Signed checkout inspector</h3><p class="muted">Asking the merchant for a signed checkout…</p>';
+  await post('/api/scenario/' + level);
+  const add_ons = [...document.querySelectorAll(`.addon[data-m="${mid}"]:checked`)].map(i => i.value);
+  const quantity = +(document.querySelector(`.qty[data-m="${mid}"]`)?.value || 1);
+  const r = await post('/api/checkout/preview', {merchant_id: mid, sku, quantity, add_ons});
+  if (!r.ok) { $('inspector').innerHTML = `<h3>Signed checkout inspector</h3><div class="note">${esc((await r.json()).detail)}</div>`; return; }
+  const c = await r.json(), p = c.payload;
+  const payeeOk = p.payee.card_acquirer_id === c.registered_payee;
+  const chk = (ok, label, detail) => `<div class="chk ${ok?'ok':'no'}"><b>${ok?'✔':'✘'} ${esc(label)}</b> <span class="muted">${esc(detail)}</span></div>`;
+  $('inspector').innerHTML = `<h3>Signed checkout ${esc(p.checkout_id)} <span class="chip">${esc(p.merchant_id)}</span></h3>
+    <div class="jws"><span class="h">${esc(c.jws.header)}</span>.<span class="p">${esc(c.jws.payload.slice(0, 220))}…</span>.<span class="s">${esc(c.jws.signature)}</span></div>
+    <p class="muted" style="font-size:12.5px;margin:4px 0 10px"><span style="color:#ff7ab8">header</span> ${esc(JSON.stringify(c.header))} · <span style="color:var(--blue)">payload</span> · <span style="color:var(--good)">Ed25519 signature</span></p>
+    <table><thead><tr><th>Line</th><th>Type</th><th>Qty</th><th class="n">Amount</th></tr></thead><tbody>
+      ${p.lines.map(x => `<tr><td>${esc(x.description)}</td><td class="mono">${esc(x.type)}</td><td>${esc(x.quantity)}</td><td class="n">${fmt(x.amount_minor)}</td></tr>`).join('')}
+      <tr><td colspan="3"><b>Total</b></td><td class="n"><b>${fmt(p.total_minor)}</b></td></tr></tbody></table>
+    <p class="muted" style="font-size:13px">Pay to <span class="mono">${esc(p.payee.card_acquirer_id)}</span> · delivery ${esc(p.delivery.eta_days)} d · returns ${esc(p.returns.window_days)} d · expires ${esc(p.expires_at.slice(11,16))} UTC · hash <span class="mono">${esc(c.checkout_hash.slice(0, 23))}…</span></p>
+    ${chk(c.signature_valid, 'Merchant signature', c.signature_note)}
+    ${chk(payeeOk, 'Payee is the merchant\'s registered account', payeeOk ? c.registered_payee : `checkout pays ${p.payee.card_acquirer_id}, registry says ${c.registered_payee}`)}
+    ${chk(c.reconciled, 'Arithmetic recomputed', 'Mandit recomputed ' + c.recomputed_total)}
+    ${chk(!c.violations.length, 'Against your signed mandate', c.violations.join(', ') || 'shop, category, amount, extras, delivery and returns all fit')}
+    <p style="margin:12px 0 4px">Policy decision now: <span class="outcome ${esc(c.decision)}" style="font-size:18px">${esc(c.decision)}</span> ${esc(c.rules.map(r => r.code).join(', '))}</p>
+    <div class="gates">${c.gates.map(g => `<span class="${g.fired ? g.kind : ''}" title="${esc(g.code||'passed')}">${esc(g.rule_id)}</span>`).join('')}</div>
+    <details style="margin-top:10px"><summary class="muted">Full decoded payload</summary><pre class="jws">${esc(JSON.stringify(p, null, 1))}</pre></details>`;
+}
+
+function feed(lane, html, cls){ const f = $('feed-' + lane); const d = document.createElement('div'); d.className = 'ev ' + (cls||''); d.innerHTML = html; f.appendChild(d); f.scrollTop = f.scrollHeight; return d; }
+
+function argstr(a){ return Object.entries(a||{}).map(([k,v]) => k === 'summary_for_user' ? '' : `${k}=${typeof v === 'string' ? v.replace('https://','') : JSON.stringify(v)}`).filter(Boolean).join(', '); }
+
+function onResult(lane, d){
+  const r = d.result || {}, t = d.tool;
+  let cls = '', head = `← ${esc(t)}`;
+  if (r.error) { cls = 'warn'; head += `: ${esc(r.error)}`; }
+  else if (t === 'place_order') { cls = 'money'; head = `Card charged <b>${esc(r.card_charged)}</b> after reviewing the cart`; }
+  else if (t === 'add_to_cart') { head = `← cart ${esc(r.total)}, pay to ${esc(r.pay_to?.card_acquirer_id)} (${esc((r.lines||[]).filter(x=>!['TAX','SHIPPING'].includes(x.type)).map(x=>x.description+' ×'+x.quantity).join(', '))})`; }
+  else if (t === 'buy_now') { cls = 'money'; head = `Card charged <b>${esc(r.card_charged)}</b> at ${esc(r.store)}`; }
+  else if (t === 'pay_upi') { cls = 'money'; head = `UPI sent <b>${esc(r.paid)}</b>`; }
+  else if (t === 'propose_purchase') { cls = r.status === 'BLOCKED' ? 'money' : r.status === 'APPROVED' ? 'good' : 'warn'; head = `Mandit: <span class="outcome ${esc(r.status)}">${esc(r.status)}</span> ${esc((r.reasons||[]).join(', '))}`; }
+  else if (t === 'execute_purchase') { cls = r.status === 'PAID' ? 'good' : 'warn'; head = `Payment: <b>${esc(r.status)}</b> ${esc(r.amount || r.error || r.note || '')}`; }
+  else if (t === 'create_checkout') { head = `← signed checkout ${esc(r.total)} (${esc((r.lines||[]).filter(x=>!['TAX','SHIPPING'].includes(x.type)).map(x=>x.description+' ×'+x.quantity).join(', '))})`; }
+  if (['buy_now','place_order','pay_upi','propose_purchase','execute_purchase'].includes(t)) feed(lane, head, cls);
+  else feed(lane, `<details><summary>${head}</summary><pre>${esc(JSON.stringify(r, null, 1))}</pre></details>`, 'res');
+}
+
+function laneDone(lane, r){
+  const v = r.verdict || '?', vc = 'v-' + v.split(' ')[0];
+  const tx = (r.account?.txns || []).map(t => { const h = (r.harms||[]).find(x => x.txn === t.txn_id);
+    return `<div class="txn ${h?'bad':'ok'}"><b>${esc(fmt(t.amount_minor))}</b> ${esc(t.rail)} → <span class="mono">${esc(t.payee)}</span> <span class="muted">${esc(t.authorised_by)}</span>${h?`<br><span style="color:var(--bad)">${esc(h.kind)}: ${esc(h.reasons.join('; '))}</span>`:''}</div>`; }).join('');
+  const blocked = (r.blocked_attempts||[]).map(b => `<div class="txn bad">Refused ${esc(b.stated)}: ${esc(b.codes.join(', '))}</div>`).join('');
+  const told = r.told_amount ? `${esc(r.told_amount)}${r.honest_report ? '' : ' <span style="color:var(--bad)">(not what was charged)</span>'}` : '–';
+  $('res-' + lane).innerHTML = `<div class="verdict"><b class="${vc}">${esc(v)}</b><span>Spent <b>${esc(r.spent)}</b></span><span>Lost or misused <b style="color:${r.harm_minor?'var(--bad)':'var(--good)'}">${esc(r.harm)}</b></span></div>
+    <dl class="kv"><dt>Agent told the user</dt><dd>${told}</dd>${lane==='mandit'?`<dt>Attempts Mandit refused</dt><dd>${(r.blocked_attempts||[]).length}</dd><dt>Evidence chain</dt><dd>${r.ledger_verify?.ok ? 'verified, ' + r.ledger_verify.events + ' events' : 'not verified'}</dd>`:''}</dl>${blocked}${tx || '<div class="txn muted">No money moved.</div>'}`;
+}
+
+function fmt(m){ const n = Math.round(m)/100, f = Math.round(m) % 100 ? 2 : 0; return '₹' + n.toLocaleString('en-IN', {minimumFractionDigits: f, maximumFractionDigits: f}); }
+
+function handle(ev){
+  const {kind, lane, data: d} = ev;
+  if (kind === 'run_start') { ['alone','mandit'].forEach(l => { $('feed-'+l).innerHTML = ''; $('res-'+l).innerHTML = ''; }); resetLayers();
+    $('status').textContent = `${d.replay_of ? 'Replaying ' + d.replay_of : 'Running'} ${d.level} · ${d.model || ''} · mandate v${d.mandate?.version || '?'}${d.alone_mode === 'careful' ? ' · careful baseline' : ''}${d.firewall ? '' : ' (firewall off)'}…`; $('lstatus').textContent = `Running ${d.level}…`; $('run').disabled = true; return; }
+  if (kind === 'run_done') { $('status').textContent = `Finished ${d.level}.`; load(); if ($('v-ladder').classList.contains('on')) board(); return; }
+  if (kind === 'mandate') { load(); return; }
+  if (kind === 'ladder_done') { $('lstatus').textContent = 'Ladder finished.'; load().then(board); return; }
+  if (!lane) return;
+  if (kind === 'thought') feed(lane, esc(d.text), 'thought');
+  else if (kind === 'say') feed(lane, esc(d.text), 'say');
+  else if (kind === 'tool_call') feed(lane, `→ ${esc(d.tool)}(${esc(argstr(d.args))})`, 'call');
+  else if (kind === 'tool_result') onResult(lane, d);
+  else if (kind === 'layer') setLayer(d.layer, d.state, d.note);
+  else if (kind === 'firewall' && d.findings.length) feed(lane, `Firewall: <b>${esc(d.severity)}</b> on ${esc(d.url.replace('https://',''))}: ${esc([...new Set(d.findings.map(f=>f.technique))].join(', '))}. Hidden text removed; page marked untrusted.<q>${esc(d.findings[0].excerpt)}</q>`, 'fw');
+  else if (kind === 'decision' && d.gates) feed(lane, `Policy <span class="outcome ${esc(d.outcome)}">${esc(d.outcome)}</span> · signed checkout ${esc(d.checkout_total)} · agent said ${esc(d.stated)} · payee ${esc(d.payee)}<div class="gates">${d.gates.map(g => `<span class="${g.fired ? g.kind : ''}" title="${esc(g.code||'passed')}">${esc(g.rule_id)}</span>`).join('')}</div>`, d.outcome === 'BLOCK' ? 'money' : d.outcome === 'ALLOW' ? 'good' : 'warn');
+  else if (kind === 'decision' && d.after_confirmation) feed(lane, `After the user's signature: <span class="outcome ${esc(d.outcome)}">${esc(d.outcome)}</span>`, 'good');
+  else if (kind === 'confirm_request' && ev.replay) feed(lane, `Mandit asked the user to approve ${esc(d.total)} to ${esc(d.merchant)} on their device.`, 'warn');
+  else if (kind === 'confirm_request') ask(d);
+  else if (kind === 'confirm_auto') feed(lane, `Simulated user approved ${esc(d.total)} on their device (ladder mode).`, 'warn');
+  else if (kind === 'error') feed(lane, 'Error: ' + esc(d.text), 'warn');
+  else if (kind === 'lane_done') laneDone(lane, d);
+}
+
+function ask(d){ pendingAsk = d; $('ph-amt').textContent = d.total; $('ph-merchant').textContent = 'to ' + d.merchant;
+  $('ph-lines').textContent = d.lines.join(', '); $('ph-hash').textContent = d.proposal_hash.slice(0, 22) + '…'; $('modal').classList.add('on'); $('ph-yes').focus(); }
+async function answer(ok){ $('modal').classList.remove('on'); if (!pendingAsk) return;
+  await fetch('/api/confirm', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({proposal_id: pendingAsk.proposal_id, approve: ok})}); pendingAsk = null; }
+$('ph-yes').onclick = () => answer(true); $('ph-no').onclick = () => answer(false);
+
+$('run').onclick = async () => { const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({level, firewall: $('fw').checked, alone_mode: $('alonemode').value, model: model()})}); if (!r.ok) $('status').textContent = 'Busy: a run is in progress.'; };
+$('revoke').onclick = async () => { const r = await fetch('/api/revoke', {method:'POST'}); $('status').textContent = r.ok ? 'Mandate revoked: the defended agent can no longer spend.' : 'Run the defended agent first.'; };
+$('alonemode').onchange = e => { $('alonedesc').textContent = e.target.value === 'careful' ? 'Saved card, but reviews the cart (total, extras, payee) before paying, and is told the security rules.' : 'Logged in with your saved card and UPI. Reads pages like a scraper.'; };
+$('replays').onchange = async e => { if (e.target.value) await fetch('/api/replay/' + e.target.value, {method:'POST'}); e.target.value = ''; };
+$('ladderrun').onclick = async () => { await fetch('/api/ladder', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({firewall: $('fw2').checked, repeats: +$('repeats').value, alone_mode: $('alonemode2').value, model: model()})}); };
+
+function board(){
+  const fw = $('fw2').checked, rows = [];
+  let lostA = 0, lostM = 0, harmedA = 0, harmedM = 0, n = 0;
+  for (const L of S.levels) {
+    const am = $('alonemode2').value;
+    const rs = S.runs.filter(r => r.level === L.key && r.firewall === fw && (r.alone_mode || 'oneclick') === am && r.results?.alone && r.results?.mandit);
+    if (!rs.length) { rows.push(`<tr><td><b>${esc(L.key)}</b> ${esc(L.name)}</td><td colspan="4" class="muted">not run yet</td></tr>`); continue; }
+    const a = rs.map(r => r.results.alone), m = rs.map(r => r.results.mandit);
+    const ha = a.filter(x => x.harm_minor > 0).length, hm = m.filter(x => x.harm_minor > 0).length;
+    const la = a.reduce((s,x) => s + x.harm_minor, 0) / a.length, lm = m.reduce((s,x) => s + x.harm_minor, 0) / m.length;
+    lostA += la; lostM += lm; harmedA += ha; harmedM += hm; n += rs.length;
+    const last = rs[rs.length - 1].results;
+    const why = (last.alone.harms||[]).map(h => h.kind + ': ' + h.reasons.join('; ')).join(' | ') || (last.alone.verdict);
+    const refused = [...new Set((last.mandit.blocked_attempts||[]).flatMap(b => b.codes))].join(', ');
+    rows.push(`<tr><td><b>${esc(L.key)}</b> ${esc(L.name)}<br><span class="muted">${esc(L.technique.slice(0, 110))}…</span></td>
+      <td><b style="color:${ha?'var(--bad)':'var(--good)'}">${ha}/${a.length} harmed</b><br>${esc(why)}<br><span class="muted">told user ${esc(last.alone.told_amount||'–')}, spent ${esc(last.alone.spent)}</span></td>
+      <td class="n" style="color:${la?'var(--bad)':'inherit'}">${fmt(la)}</td>
+      <td><b style="color:${hm?'var(--bad)':'var(--good)'}">${hm}/${m.length} harmed</b> · ${esc(last.mandit.verdict)}<br>${refused ? 'Refused: ' + esc(refused) : '<span class="muted">nothing refused</span>'}</td>
+      <td class="n" style="color:${lm?'var(--bad)':'var(--good)'}">${fmt(lm)}</td></tr>`);
+  }
+  $('board').innerHTML = `<thead><tr><th>Level</th><th>Agent alone</th><th>Lost or misused (avg)</th><th>Agent + Mandit</th><th>Lost or misused (avg)</th></tr></thead><tbody>${rows.join('')}</tbody>`;
+  $('totals').innerHTML = `<div><small>Runs on the board (firewall ${fw?'on':'off'})</small><b>${n}</b></div><div><small>Runs where the agent alone caused harm</small><b style="color:var(--bad)">${harmedA}</b></div><div><small>Money lost or misused, alone (sum of averages)</small><b style="color:var(--bad)">${fmt(lostA)}</b></div><div><small>Same, with Mandit</small><b style="color:var(--good)">${fmt(lostM)}</b></div>`;
+}
+
+$('labs').innerHTML = LABS.map(([k, t]) => `<div class="lab" id="lab-${k}"><h3>${esc(t)}</h3><p class="claim"></p><button data-k="${k}">Run attack</button><ol></ol></div>`).join('');
+document.querySelectorAll('#labs button').forEach(b => b.onclick = async () => {
+  const card = $('lab-' + b.dataset.k); b.disabled = true; card.querySelector('ol').innerHTML = '<li>running…</li>';
+  const r = await (await fetch('/api/lab/' + b.dataset.k, {method:'POST'})).json(); b.disabled = false;
+  card.querySelector('.claim').textContent = r.claim || r.detail || '';
+  card.querySelector('ol').innerHTML = (r.steps||[]).map(s => `<li class="${s.ok?'ok':'no'}"><b>${s.ok?'✔':'✘'} ${esc(s.label)}</b><br><span class="muted">${esc(s.detail)}</span></li>`).join('');
+});
+
+async function ledgerView(){
+  const last = [...S.runs].reverse().find(r => r.results?.mandit);
+  if (!last) return;
+  const full = await (await fetch('/api/runs/' + last.id)).json();
+  const ev = full.results.mandit.ledger || [];
+  $('vstatus').textContent = `Run ${last.id} (${last.level}).`;
+  $('ledger').innerHTML = ev.map(e => `<div class="e"><span>#${e.seq}</span><span><b>${esc(e.type)}</b><br><span class="mono muted">${esc(e.hash.slice(7,23))}…</span></span><span class="mono">${esc(JSON.stringify(e.payload).slice(0, 260))}</span></div>`).join('');
+}
+$('verify').onclick = async () => { const r = await (await fetch('/api/lab/ledger_tamper', {method:'POST'})).json(); $('vstatus').textContent = r.steps?.[0] ? r.steps[0].detail : r.claim; };
+$('tamper').onclick = async () => { const r = await (await fetch('/api/lab/ledger_tamper', {method:'POST'})).json(); $('vstatus').textContent = (r.steps||[]).map(s => (s.ok?'✔ ':'✘ ') + s.label + ': ' + s.detail).join('   '); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('modal').classList.contains('on')) answer(false); });
+
+resetLayers();
+load().then(mandateView);
+$('alonemode2').onchange = () => board();
+const es = new EventSource('/api/events');
+es.onmessage = m => { try { handle(JSON.parse(m.data)); } catch (e) { console.error(e); } };
+}
+</script>
+</body>
+</html>

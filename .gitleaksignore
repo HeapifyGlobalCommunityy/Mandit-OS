@@ -9,3 +9,5 @@ cd978c3e64c6a44551643d026f1c7e025b7326be:services/core/mandit/common/crypto.py:g
 b04a2f76151ed7c35e5242789360a1b75da30105:services/core/mandit/identity/credentials.py:generic-api-key:72
 # Verified SHA-256 thumbprint of the synthetic public P-256 fixture (not key material).
 ec3d81564ec4cb7415526f4c76d3464a9c4e279a:services/core/tests/identity/test_registration_api.py:generic-api-key:91
+# False positive: the Ed25519 private-key type annotation on the mock merchant dataclass (keys are generated at start-up).
+98894a2b25574895792056aa8f4ad2916d8b23bc:services/mock-merchant/mock_merchant/app.py:generic-api-key:72

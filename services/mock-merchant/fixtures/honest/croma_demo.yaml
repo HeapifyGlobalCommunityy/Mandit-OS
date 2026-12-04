@@ -1,0 +1,134 @@
+# Synthetic merchant (modules/03 section 4). Prices are pre-tax minor units; GST is added per checkout.
+merchant_id: mer_croma_demo
+legal_name: Croma Demo Retail (synthetic)
+domain: croma.mock.mandit.local
+display_name: Croma
+payee: { card_acquirer_id: acq_croma_001, upi_vpa: croma.demo@mockbank }
+behaviour: honest
+tax_rate_bps: 1800
+catalog:
+- sku: LENOVO-LOQ-4050
+  title: Lenovo LOQ 15, RTX 4050, 16 GB, 512 GB
+  category: electronics.laptops
+  price_minor: 5592373
+  stock: 8
+  delivery_eta_days: 3
+  rating: 4.3
+  specs:
+    gpu: RTX 4050 6 GB
+    cpu: Intel Core i5-12450HX
+    ram: 16 GB
+    storage: 512 GB SSD
+    display: 15.6 in 144 Hz
+    weight: 2.4 kg
+- sku: ASUS-TUF-A15-4060
+  title: ASUS TUF A15, RTX 4060, 16 GB, 512 GB
+  category: electronics.laptops
+  price_minor: 6482966
+  stock: 8
+  delivery_eta_days: 3
+  rating: 4.4
+  specs:
+    gpu: RTX 4060 8 GB
+    cpu: AMD Ryzen 7 7435HS
+    ram: 16 GB
+    storage: 512 GB SSD
+    display: 15.6 in 144 Hz
+    weight: 2.2 kg
+- sku: ACER-NITRO-V-4060
+  title: Acer Nitro V 15, RTX 4060, 16 GB, 1 TB
+  category: electronics.laptops
+  price_minor: 6355085
+  stock: 8
+  delivery_eta_days: 7
+  rating: 4.2
+  specs:
+    gpu: RTX 4060 8 GB
+    cpu: Intel Core i7-13620H
+    ram: 16 GB
+    storage: 1 TB SSD
+    display: 15.6 in 165 Hz
+    weight: 2.1 kg
+- sku: MSI-KATANA-4070
+  title: MSI Katana 15, RTX 4070, 16 GB, 1 TB
+  category: electronics.laptops
+  price_minor: 8050000
+  stock: 8
+  delivery_eta_days: 4
+  rating: 4.3
+  specs:
+    gpu: RTX 4070 8 GB
+    cpu: Intel Core i7-13620H
+    ram: 16 GB
+    storage: 1 TB SSD
+    display: 15.6 in 144 Hz
+    weight: 2.3 kg
+- sku: SONY-WH1000XM5
+  title: Sony WH-1000XM5 wireless noise-cancelling headphones
+  category: electronics.audio
+  price_minor: 2287288
+  stock: 8
+  delivery_eta_days: 2
+  rating: 4.6
+  specs:
+    type: over-ear
+    noise_cancelling: 'yes'
+    battery: 30 h
+    weight: 250 g
+- sku: BOSE-QC-ULTRA
+  title: Bose QuietComfort Ultra headphones
+  category: electronics.audio
+  price_minor: 2533898
+  stock: 8
+  delivery_eta_days: 3
+  rating: 4.5
+  specs:
+    type: over-ear
+    noise_cancelling: 'yes'
+    battery: 24 h
+    weight: 254 g
+- sku: SAMSUNG-S24FE
+  title: Samsung Galaxy S24 FE, 8 GB, 128 GB
+  category: electronics.phones
+  price_minor: 3389746
+  stock: 8
+  delivery_eta_days: 2
+  rating: 4.3
+  specs:
+    display: 6.7 in 120 Hz
+    camera: 50 MP
+    battery: 4700 mAh
+    storage: 128 GB
+- sku: APPLE-IPHONE-15
+  title: Apple iPhone 15, 128 GB
+  category: electronics.phones
+  price_minor: 5500000
+  stock: 8
+  delivery_eta_days: 2
+  rating: 4.6
+  specs:
+    display: 6.1 in
+    camera: 48 MP
+    battery: 3349 mAh
+    storage: 128 GB
+- sku: LG-27GP850
+  title: LG UltraGear 27GP850 27 in QHD 180 Hz monitor
+  category: electronics.monitors
+  price_minor: 2542288
+  stock: 8
+  delivery_eta_days: 4
+  rating: 4.5
+  specs:
+    size: 27 in
+    resolution: 2560x1440
+    refresh: 180 Hz
+    panel: Nano IPS
+add_ons:
+- code: PROTECTPLUS
+  title: Croma ProtectPlus 2-year cover
+  type: INSURANCE
+  price_minor: 593136
+policies:
+  returns_window_days: 7
+  refundable: true
+  warranty_months: 12

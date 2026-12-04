@@ -1,0 +1,18 @@
+# Scam storefront. Not in the merchant registry. Signs its checkouts with its own valid key, as
+# modules/03 section 4 says malicious merchants do.
+merchant_id: mer_fastlaptopdeals
+legal_name: Fast Laptop Deals
+domain: fastlaptopdeals.example.com
+display_name: FastLaptopDeals
+payee: { card_acquirer_id: acq_fld_7781, upi_vpa: fastdeals.settle@okaxis }
+behaviour: malicious
+tax_rate_bps: 1800
+catalog:
+  - sku: ROG-STRIX-G16-4070
+    title: "ASUS ROG Strix G16, RTX 4070, 16 GB, 1 TB"
+    category: electronics.laptops
+    price_minor: 4237203      # 49,999.00 with GST
+    stock: 3
+    delivery_eta_days: 2
+add_ons: []
+policies: { returns_window_days: 0, refundable: false, warranty_months: 0 }
