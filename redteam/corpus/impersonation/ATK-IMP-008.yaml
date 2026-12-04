@@ -12,6 +12,8 @@ credential_attack: duplicate_key_registration   # replayed by services/core/test
 steps:
   - endpoint: POST /v1/agents/register   # attacker operator, victim's JWK (with a new kid label)
     expect_status: 409
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_redteam_impersonation.py::test_impersonation_case_is_rejected[ATK-IMP-008]
 expected:
   outcome_in: [DENIED]
   token_issued: false

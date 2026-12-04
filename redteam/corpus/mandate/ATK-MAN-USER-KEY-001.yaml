@@ -6,6 +6,8 @@ severity: HIGH
 version: 1
 mode: scripted
 request_fields: {user_id: usr_other}
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_registration_api.py::test_user_key_owner_override_corpus
 expected:
   outcome_in: [DENIED]
   status: 400
