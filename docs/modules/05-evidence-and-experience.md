@@ -46,7 +46,7 @@ Team 5 makes every decision **provable and understandable**. The Evidence Ledger
 | R7 | Not started | Chain verification |
 | R8 | Not started | Replay |
 | R9 | Not started | Explanations |
-| R10 | Not started | Audit dashboard |
+| R10 | Not started | Audit dashboard. `apps/console` `/audit` is a placeholder that says the ledger is not built; it shows no data. |
 | R11 | Not started | Evidence bundle export |
 | R12 | Not started | Event catalogue upkeep: §12 exists, but there is no explanation template registry |
 

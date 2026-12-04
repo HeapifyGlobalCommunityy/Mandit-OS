@@ -45,12 +45,12 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 | R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway still reads fixture mandates (`gateway/wiring.py`), so it is not wired end to end. |
 | R9 | Not started | `POST /v1/mandates/{id}/match` and the coded matching function (§7.5, §7.6) |
 | R10 | Not started | `reserve_spend` / `commit_spend` / `release_spend`. The payment orchestrator already calls them through its `MandateClient` protocol. |
-| R11 | Not started | Console app does not exist. The live demo (`apps/demo-agent`) has a mandate drafting and signing screen in its own console. |
+| R11 | Done | `apps/console` `/mandates/new`: form in major units (exact conversion to minor), plain-language review with the canonical JSON and digest, ES256 signing with a non-extractable WebCrypto key; list, detail and revoke screens. Login is Phase 1 seeded synthetic users (`scripts/seed.py`, `/v1/auth`). Merchants come from a configured id list resolved through the registry, as there is no merchant list endpoint. |
 | R12 | Not started | Amendment (`supersedes`). The column exists; v1 creation always sets it to `null`. |
 
 Also done: `get_agent` and `is_active` lookups for Team 4 (PR #12).
 
-Next, in order: R10 (it blocks real payments), R9, gateway wiring to the mandate registry, R5 revocation (needed by Team 4 R11), R6, R12.
+Next, in order: R10 (it blocks real payments), R9, gateway wiring to the mandate registry, R5 revocation (needed by Team 4 R11), R6, R12. Console login is Phase 1 only (REFERENCE §8): passkeys or OIDC replace the seeded users file later.
 
 ## 3. Interfaces Provided to Other Teams
 
