@@ -40,12 +40,12 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 | R3 | Done | Single-use challenges, key-bound KYA JWT, status re-check at exchange |
 | R4 | Done | `verify_request` (RFC 9421) used by the gateway; Redis nonce store shared across workers (PR #11) |
 | R5 | Not started | Key rotation and retirement, agent revocation endpoint, public directory, revocation list, issuer JWKS |
-| R6 | Not started | `sdk/python/mandit_sdk/` is empty. The demo branch signs requests with its own helper. |
+| R6 | Not started | `sdk/python/mandit_sdk/` is empty. The live demo (`apps/demo-agent`) signs requests with its own helper. |
 | R7 | Done | `POST /v1/users/me/keys` (PR #13) |
 | R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway still reads fixture mandates (`gateway/wiring.py`), so it is not wired end to end. |
 | R9 | Not started | `POST /v1/mandates/{id}/match` and the coded matching function (§7.5, §7.6) |
 | R10 | Not started | `reserve_spend` / `commit_spend` / `release_spend`. The payment orchestrator already calls them through its `MandateClient` protocol. |
-| R11 | Not started | Console app does not exist. The demo branch has a mandate drafting and signing screen in its own console. |
+| R11 | Not started | Console app does not exist. The live demo (`apps/demo-agent`) has a mandate drafting and signing screen in its own console. |
 | R12 | Not started | Amendment (`supersedes`). The column exists; v1 creation always sets it to `null`. |
 
 Also done: `get_agent` and `is_active` lookups for Team 4 (PR #12).
