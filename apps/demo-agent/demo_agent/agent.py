@@ -15,13 +15,15 @@ import asyncio
 import json
 import os
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from demo_agent.bank import Account
 from demo_agent.common import Web, inr, scraped_text, to_minor
-from google import genai
-from google.genai import errors, types
+
+if TYPE_CHECKING:  # google-genai is imported only when an agent runs (make install-demo)
+    from google import genai
+    from google.genai import types
 
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
@@ -281,6 +283,8 @@ async def available_models() -> list[str]:
 
 
 def _client() -> genai.Client:
+    from google import genai
+
     return genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 
@@ -293,6 +297,8 @@ async def run_agent(
     extra_system: str = "",
     model: str | None = None,
 ) -> str:
+    from google.genai import types
+
     client = _client()
     model = model or default_model()
     config = types.GenerateContentConfig(
@@ -342,6 +348,8 @@ async def run_agent(
 async def _generate(
     client: genai.Client, model: str, contents: Any, config: Any
 ) -> types.GenerateContentResponse:
+    from google.genai import errors
+
     delay = 4.0
     for attempt in range(6):
         try:
