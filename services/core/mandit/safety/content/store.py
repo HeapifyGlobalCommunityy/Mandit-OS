@@ -1,14 +1,14 @@
 """Persistence ports for content records, scan reports and raw blobs (modules/02 section 4).
 
-Phase 1 ships an in-memory implementation used by tests, the demo profile and Team 6's harness.
-The SQLAlchemy adapter over ``content_records``/``scan_reports``/``injection_findings`` (migration
-0002) is tracked separately; the cloud profile refuses to start without it (``service.py``).
-Raw blobs are stored apart from metadata so they can be purged without breaking hash references
-(modules/02 section 9).
+Two implementations: ``InMemoryContentStore`` (tests, and local runs without PostgreSQL) and
+``sql_store.SqlContentStore`` over the migration 0002/0007 tables. ``MANDIT_SAFETY_STORE`` picks one
+(``service.py``). Raw blobs are stored apart from metadata so they can be purged without breaking
+hash references (modules/02 section 9).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -34,8 +34,25 @@ class ScanReport:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class PendingEvent:
+    """A ledger event to emit with the record it describes."""
+
+    event_type: str
+    payload: dict[str, Any]
+
+
 class ContentStore(Protocol):
-    async def put(self, record: ContentRecord, report: ScanReport, raw: bytes) -> None: ...
+    """``put`` is append-only. A store whose ``writes_events`` is true also writes ``events``
+    in the same transaction; otherwise the caller emits them through an ``EventSink``."""
+
+    async def put(
+        self,
+        record: ContentRecord,
+        report: ScanReport,
+        raw: bytes,
+        events: Sequence[PendingEvent] = (),
+    ) -> None: ...
 
     async def get_record(self, content_id: str) -> ContentRecord | None: ...
 
@@ -43,12 +60,20 @@ class ContentStore(Protocol):
 
 
 class InMemoryContentStore:
+    writes_events = False
+
     def __init__(self) -> None:
         self.records: dict[str, ContentRecord] = {}
         self.reports: dict[str, ScanReport] = {}
         self.blobs: dict[str, bytes] = {}
 
-    async def put(self, record: ContentRecord, report: ScanReport, raw: bytes) -> None:
+    async def put(
+        self,
+        record: ContentRecord,
+        report: ScanReport,
+        raw: bytes,
+        events: Sequence[PendingEvent] = (),
+    ) -> None:
         if record.content_id in self.records:
             raise ValueError(f"duplicate content_id {record.content_id}")  # append-only
         self.blobs[record.blob_ref] = raw

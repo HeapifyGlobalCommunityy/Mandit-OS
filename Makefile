@@ -5,13 +5,14 @@ PY_SRC := services sdk apps redteam scripts
 STRICT_MODULES := services/core/mandit/common services/core/mandit/policy services/core/mandit/tokens
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.24.3
 
-.PHONY: help install install-demo demo lint format test migrations secrets ci
+.PHONY: help install install-demo browser demo lint format test migrations secrets ci
 
 help:
 	@echo "install     install runtime and dev dependencies"
 	@echo "lint        ruff (lint + format check) and mypy"
 	@echo "format      apply ruff fixes and formatting"
 	@echo "test        pytest (services/core/tests)"
+	@echo "browser     download Chromium for the web.fetch browser worker (MANDIT_BROWSER_FETCH=on)"
 	@echo "migrations  alembic round trip against DATABASE_URL (needs Postgres)"
 	@echo "secrets     gitleaks over the git history (needs Docker)"
 	@echo "ci          lint + test (what you should run before opening a PR)"
@@ -23,6 +24,9 @@ install:
 
 install-demo:
 	$(PYTHON) -m pip install -r apps/demo-agent/requirements.txt
+
+browser:
+	$(PYTHON) -m playwright install $(BROWSER_FLAGS) chromium
 
 demo:
 	$(PYTHON) apps/demo-agent/run.py

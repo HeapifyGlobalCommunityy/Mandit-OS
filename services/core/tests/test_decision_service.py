@@ -72,7 +72,9 @@ def signer():
 @pytest.fixture
 def base_inputs():
     """Create standard compliant FrozenDecisionInputs for baseline testing."""
-    now = datetime(2026, 11, 24, 12, 0, 0, tzinfo=UTC)
+    # Anchored to the real clock: tests that rebuild inputs from the database
+    # evaluate against datetime.now(), so a fixed date here expires the mandate.
+    now = datetime.now(UTC).replace(microsecond=0)
     future = now + timedelta(days=7)
 
     agent = AgentContext(

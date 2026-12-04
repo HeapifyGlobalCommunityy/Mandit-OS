@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from mandit.grounding.interface import Merchant
 from mandit.identity.interface import AgentContext
+from mandit.safety.interface import BrowserObservations
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class FetchedPage:
     status_code: int
     mime_type: str
     body: bytes
+    rendered: BrowserObservations | None = None  # set by the browser fetcher only
 
 
 @dataclass(frozen=True)

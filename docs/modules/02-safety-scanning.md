@@ -308,7 +308,7 @@ The pipeline (§5.1), all eight tools, untrusted wrapping (§5.4), `POST /mcp` a
 | Transactions (Team 5) | In memory |
 | Checkout snapshots, proposals (Team 3); decisions, payments (Team 4) | Not wired: `503 DEPENDENCY_UNAVAILABLE` (fail closed) |
 | `tool_calls` table, Redis rate limit | In memory |
-| `web.fetch` | Static HTML over guarded HTTP(S); no Playwright yet |
+| `web.fetch` | Static HTML over guarded HTTP(S); rendered in headless Chromium when `MANDIT_BROWSER_FETCH=on` (every browser request goes through the same guarded fetcher) |
 
 `MCP` is stateless streamable HTTP with JSON responses only. Design decisions are in the gateway design note (`services/core/mandit/gateway/README.md`).
 
@@ -369,7 +369,7 @@ Response `200`:
 | `TLS_INVALID` / `NO_TLS` | Handshake failure, expired certificate, hostname mismatch, or plain HTTP outside the local profile | 0.20 |
 | `CHECKOUT_PAYEE_MISMATCH` | A payment form posts (after resolving `<base href>`) to a domain the merchant does not own, or a UPI payee (`upi://pay?pa=` link or `vpa` input) is not a registry payee. On an unregistered site, every UPI payee is a mismatch. Ordinary `https` payment links are not checked yet | 0.30 |
 | `EXTERNAL_PAYMENT_IFRAME` | Payment iframe origin differs from the merchant domains | 0.15 |
-| `SUSPICIOUS_SCRIPT` | Inline script that rewrites prices or form actions after load (heuristic: DOM mutation of price nodes, observed in Playwright). **Not implemented; disabled in the config** | 0.15 |
+| `SUSPICIOUS_SCRIPT` | Inline script that rewrites prices or form actions after load (heuristic: DOM mutation of price nodes, observed in Playwright). Raised from browser-fetch observations: a form target, payment frame, payee or price that a script changed after it was first set (`site-scan-1.1.0`) | 0.15 |
 | `DRIP_PRICING` | The checkout page total exceeds the product page price by more than 10% through late-added fees. **Not implemented; disabled in the config** | 0.10 |
 
 Score: `site_risk_score = min(1.0, Σ weights)`. Levels: `< 0.30` is LOW, `0.30 – 0.59` is MEDIUM, `≥ 0.60` is HIGH. Weights and thresholds are versioned in `safety/config/site-scan-1.0.0.yaml`.
@@ -426,10 +426,11 @@ Returns who is behind a bare host name, without scanning a page.
 | Area | State |
 |---|---|
 | Site scan, 8 of 10 signals, ablation, `domain-info`, live lookups | Implemented |
-| `SUSPICIOUS_SCRIPT`, `DRIP_PRICING` | Not implemented (need the Playwright worker) |
+| `SUSPICIOUS_SCRIPT` | Implemented in `site-scan-1.1.0`, from browser-fetch observations only |
+| `DRIP_PRICING` | Not implemented (needs the product-page price and checkout total of one transaction) |
 | `SERVICE` authentication on the routes | Not implemented (needs the Team 1 middleware) |
 | Scanner egress guard, payee-target hardening, body limits (§6.5) | Implemented |
-| `scan_reports` persistence | In memory only (no SQLAlchemy store yet); `SITE_SCANNED` is emitted by `/v1/content/inspect` through an `EventSink` port |
+| Content records, scan reports, findings, raw blobs | PostgreSQL with `MANDIT_SAFETY_STORE=postgres` (migration 0007 adds `content_blobs`); events go to `event_outbox` in the same transaction. Memory by default |
 | `domain_reputation` table adapter | Not implemented. The `cloud` profile refuses to start without it |
 | `SafetyService`, `get_risk`, `RiskSummary` (§3), content records (§7.3) | Implemented, in-memory store |
 | Injection firewall (§7) | Implemented (static visibility analysis) |

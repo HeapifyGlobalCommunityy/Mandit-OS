@@ -1,10 +1,12 @@
-"""Published interface of grounding (modules/03). Only the registry part exists so far."""
+"""Published interfaces of the grounding module (modules/03 section 3)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
+
+from mandit.grounding.schemas import CheckoutSnapshot
 
 
 @dataclass(frozen=True)
@@ -31,4 +33,44 @@ class MerchantDirectory(Protocol):
 
     async def list_domains(self) -> list[str]:
         """Every domain of every VERIFIED merchant."""
+        ...
+
+
+class MerchantKeyProvider(Protocol):
+    """Resolves active Ed25519 public JWKs for a registered merchant."""
+
+    async def get_public_key(
+        self, merchant_id: str, kid: str, session: Any = None
+    ) -> dict[str, Any] | None: ...
+
+
+class MerchantCheckoutClient(Protocol):
+    """Fetches a fresh signed checkout JWS from the merchant service (TOCTOU)."""
+
+    async def fetch_signed_checkout(self, merchant: Merchant, checkout_id: str) -> str: ...
+
+
+class CheckoutSnapshotService(Protocol):
+    """Checkout snapshot verification, persistence, and retrieval contract."""
+
+    async def store_checkout(
+        self,
+        signed_checkout: str,
+        merchant_id: str,
+        transaction_id: str,
+        session: Any = None,
+    ) -> CheckoutSnapshot: ...
+
+    async def get_checkout(
+        self,
+        checkout_id: str,
+        session: Any = None,
+    ) -> CheckoutSnapshot | None: ...
+
+    async def refetch_checkout(
+        self,
+        checkout_id: str,
+        session: Any = None,
+    ) -> CheckoutSnapshot:
+        """Fetch a fresh signed checkout from the merchant and verify it (TOCTOU)."""
         ...

@@ -1,0 +1,254 @@
+{
+  "$defs": {
+    "Constraints": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_merchants": {
+          "items": {
+            "maxLength": 253,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Allowed Merchants",
+          "type": "array"
+        },
+        "allowed_domains": {
+          "items": {
+            "maxLength": 253,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Allowed Domains",
+          "type": "array"
+        },
+        "allowed_categories": {
+          "items": {
+            "maxLength": 253,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Allowed Categories",
+          "type": "array"
+        },
+        "currency": {
+          "enum": [
+            "INR",
+            "USD"
+          ],
+          "title": "Currency",
+          "type": "string"
+        },
+        "max_amount_per_txn_minor": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Max Amount Per Txn Minor",
+          "type": "integer"
+        },
+        "max_amount_total_minor": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Max Amount Total Minor",
+          "type": "integer"
+        },
+        "max_txn_count": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Max Txn Count",
+          "type": "integer"
+        },
+        "approval_threshold_minor": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Approval Threshold Minor",
+          "type": "integer"
+        },
+        "payment_methods": {
+          "items": {
+            "enum": [
+              "CARD_TOKEN",
+              "UPI_INTENT"
+            ],
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Payment Methods",
+          "type": "array"
+        },
+        "require_refund_policy": {
+          "title": "Require Refund Policy",
+          "type": "boolean"
+        },
+        "min_returns_window_days": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Min Returns Window Days",
+          "type": "integer"
+        },
+        "max_delivery_days": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Max Delivery Days",
+          "type": "integer"
+        },
+        "forbidden_line_types": {
+          "items": {
+            "maxLength": 253,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9._-]+$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Forbidden Line Types",
+          "type": "array"
+        },
+        "selection_rule": {
+          "enum": [
+            "NONE",
+            "CONFIRM_IF_PRICIER_THAN_CHEAPEST_MATCHING"
+          ],
+          "title": "Selection Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "allowed_merchants",
+        "allowed_domains",
+        "allowed_categories",
+        "currency",
+        "max_amount_per_txn_minor",
+        "max_amount_total_minor",
+        "max_txn_count",
+        "approval_threshold_minor",
+        "payment_methods",
+        "require_refund_policy",
+        "min_returns_window_days",
+        "max_delivery_days",
+        "forbidden_line_types",
+        "selection_rule"
+      ],
+      "title": "Constraints",
+      "type": "object"
+    },
+    "Signature": {
+      "additionalProperties": false,
+      "properties": {
+        "alg": {
+          "const": "ES256",
+          "title": "Alg",
+          "type": "string"
+        },
+        "key_id": {
+          "pattern": "^ukey_[0-9A-Za-z_-]{1,64}$",
+          "title": "Key Id",
+          "type": "string"
+        },
+        "signed_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Signed Digest",
+          "type": "string"
+        },
+        "value": {
+          "pattern": "^[A-Za-z0-9_-]{86}$",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "alg",
+        "key_id",
+        "signed_digest",
+        "value"
+      ],
+      "title": "Signature",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "mandate_id": {
+      "pattern": "^man_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "title": "Mandate Id",
+      "type": "string"
+    },
+    "version": {
+      "maximum": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "supersedes": {
+      "title": "Supersedes",
+      "type": "null"
+    },
+    "user_id": {
+      "pattern": "^usr_[A-Za-z0-9_-]{1,64}$",
+      "title": "User Id",
+      "type": "string"
+    },
+    "agent_id": {
+      "pattern": "^agt_[A-Za-z0-9_-]{1,64}$",
+      "title": "Agent Id",
+      "type": "string"
+    },
+    "agent_key_thumbprint": {
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "title": "Agent Key Thumbprint",
+      "type": "string"
+    },
+    "task_description": {
+      "maxLength": 2048,
+      "minLength": 1,
+      "title": "Task Description",
+      "type": "string"
+    },
+    "constraints": {
+      "$ref": "#/$defs/Constraints"
+    },
+    "not_before": {
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$",
+      "title": "Not Before",
+      "type": "string"
+    },
+    "expires_at": {
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "nonce": {
+      "maxLength": 128,
+      "minLength": 16,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "title": "Nonce",
+      "type": "string"
+    },
+    "signature": {
+      "$ref": "#/$defs/Signature"
+    }
+  },
+  "required": [
+    "mandate_id",
+    "version",
+    "supersedes",
+    "user_id",
+    "agent_id",
+    "agent_key_thumbprint",
+    "task_description",
+    "constraints",
+    "not_before",
+    "expires_at",
+    "nonce",
+    "signature"
+  ],
+  "title": "Mandate",
+  "type": "object"
+}

@@ -93,9 +93,9 @@ def test_detectors_enabled_reflects_config_and_ablation():
     result = scan(scanner(profile="local"), "http://croma.mock.mandit.local/",
                   disabled=frozenset({"DOMAIN_LOOKALIKE"}))  # fmt: skip
     assert "DOMAIN_LOOKALIKE" not in result.detectors_enabled
-    assert (
-        "SUSPICIOUS_SCRIPT" not in result.detectors_enabled
-    )  # disabled in config (needs Playwright)
+    # 1.1.0: SUSPICIOUS_SCRIPT is on (browser observations); DRIP_PRICING is still off.
+    assert "SUSPICIOUS_SCRIPT" in result.detectors_enabled
+    assert "DRIP_PRICING" not in result.detectors_enabled
     assert "DOMAIN_NOT_IN_REGISTRY" in result.detectors_enabled
 
 
@@ -103,7 +103,7 @@ def test_to_dict_matches_spec_shape():
     tls = {"croma.mock.mandit.local": TlsResult(valid=True, issuer="Demo CA", days_to_expiry=80)}
     body = scan(scanner(tls), "https://croma.mock.mandit.local/").to_dict()
     assert body["tls"] == {"valid": True, "issuer": "Demo CA", "days_to_expiry": 80}
-    assert body["scanner_version"] == "site-scan-1.0.0"
+    assert body["scanner_version"] == "site-scan-1.1.0"
     assert body["site_risk_score"] == 0.0 and body["signals"] == []
 
 

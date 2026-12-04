@@ -54,6 +54,7 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql+psycopg://postgres:mandit@localhost:5432/mandit_r4_test
       TEST_REDIS_URL: redis://localhost:6379/15
+      MANDIT_REQUIRE_BROWSER: "1" # browser sandbox tests (modules/02 R3) must run, not skip
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -62,6 +63,12 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: make install
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements*.txt') }}
+      - run: make browser BROWSER_FLAGS=--with-deps
       - run: make test
 
   migrations:

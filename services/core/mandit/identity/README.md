@@ -4,6 +4,8 @@ The identity module implements the KYA design in `docs/modules/01-identity-and-m
 
 ## Crypto core
 
+For mandate creation, `identity.interface.active_user_jwk` and `agent_key_active` perform transaction-bound shared-lock reads. Mandates never accesses Identity tables directly; the caller keeps the transaction open until the signed mandate and its outbox event commit.
+
 User signing keys are separate from agent KYA keys: the R7 route accepts a public WebCrypto ES256 key for the authenticated console user, not an agent Ed25519 key. The application supplies the same session principal, registration service and transactional ledger sink used by the other registry routes. See module 01, section 6.7 for the wire format. Mandates and Confirmations can reference the returned `ukey_` ID; registration alone does not authorize either action.
 
 - Registration validates the public JWK and stores its RFC 7638 thumbprint. PyNaCl validates the Ed25519 point, not just its byte length. The thumbprint ignores labels such as `kid`.

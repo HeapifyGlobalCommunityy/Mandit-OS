@@ -19,9 +19,9 @@ Legend: **Done**, **Partial**, **Not started**.
 |---|---|---|---|
 | R1 | MCP server and REST mirror | **Done** | `POST /mcp` (JSON responses, no SSE) and `POST /v1/gateway/tools/{tool}` |
 | R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | **Partial** | Signed identity requests verified; fixture mandates and in-memory rate limits remain |
-| R3 | Content fetching (merchant APIs, Playwright worker) | **Partial** | Merchant API client and guarded static fetch; no Playwright worker |
-| R4 | Content records: source, hash, timestamp, `UNTRUSTED` label | **Partial** | Done in memory; DB store over migration 0002 pending |
-| R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 8 of 10 signals. `SUSPICIOUS_SCRIPT`, `DRIP_PRICING` need Playwright |
+| R3 | Content fetching (merchant APIs, Playwright worker) | **Done** | Merchant API client, guarded static fetch, and the browser worker behind `MANDIT_BROWSER_FETCH=on` (`gateway/browser.py`) |
+| R4 | Content records: source, hash, timestamp, `UNTRUSTED` label | **Done** | PostgreSQL store with `MANDIT_SAFETY_STORE=postgres` (records, reports, findings, raw blobs, events in one transaction); memory by default |
+| R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 9 of 10 signals. `SUSPICIOUS_SCRIPT` comes from the browser worker; `DRIP_PRICING` needs Team 3's checkout snapshots |
 | R6 | Injection scan: hidden text, zero-width, comments, AI-addressed, payment overrides | **Done** | All 7 technique codes, plus authority claims and concealment |
 | R7 | Content classification | **Done** | Heuristic: product, checkout, policy, review, search, other |
 | R8 | Untrusted wrapping of tool responses | **Done** | Every tool response carries `provenance.trust: UNTRUSTED` |
@@ -124,9 +124,10 @@ risk = await safety.get_risk(proposal.source_ids, merchant_domain)   # snapshot 
 
 | Item | Owner | Blocked by |
 |---|---|---|
-| SQLAlchemy store for `content_records`, `scan_reports`, `injection_findings` | Team 2 | nothing |
 | Tool Gateway (R1, R2, R8) with `web.fetch` using `inspect()` | Team 2 | Team 1 identity middleware |
-| Playwright worker: computed visibility, `SUSPICIOUS_SCRIPT`, `DRIP_PRICING` | Team 2 | nothing |
+| `DRIP_PRICING`: product-page price vs checkout total | Team 2 + Team 3 | checkout snapshots (#14) |
+| Run the browser worker in its own container with a network policy (I-2.6) | Team 2 + infra | a Compose/deploy setup |
+| CI step `make browser` so the browser tests run in CI | CI owner | decision |
 | SERVICE authentication on safety routes; `cloud` profile | Team 1 + Team 2 | Team 1 |
 | Evidence adapter for `EventSink` | Team 5 | EvidenceService |
 | Use `safety.interface.RiskSummary` in the policy engine | Team 4 | nothing |

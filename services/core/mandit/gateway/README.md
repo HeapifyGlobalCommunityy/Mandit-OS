@@ -9,6 +9,7 @@ Design note. Spec: [docs/modules/02-safety-scanning.md](../../../../docs/modules
 | `service.py` | `Gateway`: the §5.1 pipeline, the eight tool handlers, untrusted wrapping (§5.4) |
 | `ports.py` | Protocols for what the gateway needs from Teams 1, 3, 4 and 5 |
 | `adapters.py` | HTTP merchant client, guarded page fetcher, Phase 1 stand-ins |
+| `browser.py` | `BrowserPageFetcher`: headless Chromium behind the guarded fetcher (`MANDIT_BROWSER_FETCH=on`) |
 | `wiring.py` | `build_gateway(profile)`; refuses `cloud` |
 | `api.py` | `POST /mcp` (MCP, streamable HTTP, JSON responses) and `POST /v1/gateway/tools/{tool}` |
 
@@ -66,3 +67,11 @@ python -m mandit.devserver
 Configure the issuer public key, PostgreSQL and Redis as described in the [identity guide](../identity/README.md#gateway-request-authentication-r4).
 After registering the demo agent, set `MANDIT_DEMO_AGENT_ID` to its returned `agt_...` ID and restart the server. Only that agent owns `man_demo_laptop60k`; leaving the variable unset disables the demo mandate.
 Both REST and MCP clients must sign every request, including `Mandit-Transaction-ID` once a transaction is open.
+- With `MANDIT_BROWSER_FETCH=on`, `web.fetch` renders the page in headless Chromium (`make browser`
+  downloads it; `MANDIT_BROWSER_CHANNEL=chrome` uses an installed Chrome). The browser never
+  touches the network itself: every request is served by `GuardedPageFetcher` (allowlist and
+  egress guard per URL), non-GET requests are aborted, its own DNS is off, it points at a dead
+  proxy, and WebSockets and WebRTC are refused. Fresh profile per fetch; 20 s, 60 requests and
+  5 MB per page. The rendered DOM is what gets scanned and hashed; `source_sha256` keeps the hash
+  of the bytes the server sent.
+
