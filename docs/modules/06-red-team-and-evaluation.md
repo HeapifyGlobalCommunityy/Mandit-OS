@@ -30,23 +30,23 @@ Team 6 **owns the truth about whether the product works**. It turns every threat
 | R10 | Demo scenario scripts (primary and advanced) and rehearsal | 1 |
 | R11 | CI gate: the scripted corpus runs on every pull request to `main` | 1 |
 
-### 2.1 Implementation status (as of 2026-12-04, `main` after PR #17)
+### 2.1 Implementation status (as of 2026-12-04, scripted harness merged)
 
 | # | Status | Notes |
 |---|---|---|
 | R1 | Partial | The threat model (REFERENCE Appendix C) is maintained by the module teams; no Team 6 threat → control → test review yet |
-| R2 | Partial | 27 cases in `redteam/corpus/` (injection 8, impersonation 12, merchant 3, tool misuse 2, mandate 2), all written by Teams 1 and 2. No `redteam/schema/attack-case.v1.json`. Teams have added fields (`scanner_fixture`, `credential_attack`, `endpoint`, `concurrent_deliveries`, `no_connection_to`) that are still pending schema review. |
-| R3 | Partial, not on `main` | The demo branch's mock merchant has a malicious merchant and attack levels L0 to L5. `services/mock-merchant/fixtures/malicious/` on `main` is empty. |
-| R4 | Not started | No legitimate-purchase corpus, so the false-block rate cannot be measured |
-| R5 | Not started | No harness. Cases run only through per-team pytest bridges (`test_redteam_impersonation.py`, `test_injection_corpus.py`, `test_gateway_auth_integration.py`, the site-scan tests), which check single components, not the full `expected` block. |
-| R6 | Not started | Depends on the harness |
-| R7 | Partial | Impersonation (T2) is covered at the credential and gateway level. Token replay, amount manipulation and webhook forgery are covered by module unit tests but not by corpus cases. Ledger tamper is blocked on Team 5. |
-| R8 | Not started | Metrics with Wilson intervals |
-| R9 | Not started | Ablations. The detector switches exist (Team 2 R11). |
-| R10 | Partial, not on `main` | The demo branch has a live demo console with an attack ladder and a judge. Scripted DEMO-1 to DEMO-8 do not exist. |
-| R11 | Not started | No `redteam-scripted` CI job. Since PR #15, CI does install Chromium and runs the 15 browser sandbox tests (`MANDIT_REQUIRE_BROWSER=1` turns a skip into a failure). |
+| R2 | Done (Phase 1 format) | 27 attack cases (injection 8, impersonation 12, merchant 3, tool misuse 2, mandate 2) validated against `redteam/schema/attack-case.v1.json`, which absorbs the fields teams had added (`scanner_fixture`, `credential_attack`, `endpoint`, `concurrent_deliveries`, `no_connection_to`) and refuses unknown ones. Every attack case names the tests that reproduce it (`replayed_by`). Coverage is far below section 5: T3, T6, T7 and T9 to T13 have no cases; T1 has 8 of 30. |
+| R3 | Partial | The mock merchant (`services/mock-merchant`, merged with the live demo in #19) has a malicious merchant and attack levels L0 to L5; the harness serves its own fixture pages (`redteam/fixtures/web.yaml`). |
+| R4 | Partial | 18 legitimate cases (`corpus/legit/`): 17 honest pages (the firewall's and scanner's false-positive fixtures on a registered merchant) and one search-to-checkout case. Far below the 100 of section 5, and none can reach a decision yet. |
+| R5 | Partial | Scripted mode done: `python -m redteam.harness run` sends each case's tool calls to the real gateway in process (real scopes, schemas, egress allowlist, scanner, firewall, registry; mock merchant in process) and runs the `replayed_by` tests. Agent mode not built (needs OQ-06). |
+| R6 | Partial | Checked: step status and error codes, decision outcome when reachable, token and payment, reason codes, emitted events (outbox), scanner severity, techniques and signals, `no_connection_to`, no token or card number in any agent-visible response. Checks that need an unwired component are *unverifiable* and the case is INCONCLUSIVE, never PASS. Ledger verification, replay and explanation checks wait for Team 5. |
+| R7 | Partial | Impersonation (T2) and mandate signature cases pass through the identity and mandate tests. Token replay, amount manipulation and webhook forgery are covered by module unit tests but have no corpus cases. Ledger tamper is blocked on Team 5. |
+| R8 | Done | Wilson 95% intervals, per threat class; inconclusive cases are excluded from rates and reported next to them (`redteam/harness/metrics.py`). |
+| R9 | Partial | `python -m redteam.harness ablate` runs every case that states an `ablation_expectation` with its detectors off. All are inconclusive until decisions are wired. |
+| R10 | Partial | The live demo console (`apps/demo-agent`, #19) shows the attack ladder end to end with stand-ins. Scripted DEMO-1 to DEMO-8 do not exist. |
+| R11 | Done | `.github/workflows/redteam.yml`, job `redteam-scripted` (`make redteam`): fails on a FAIL or ERROR at MEDIUM severity or above; the report is the job summary and an artifact. |
 
-Next, in order: corpus schema that absorbs the fields teams already use; harness skeleton (scripted mode) with the 27 existing cases; `redteam-scripted` CI job; corpus cases for T7, T9, T10 and T13 against code that already exists; legitimate-purchase corpus once the mock merchant is on `main`.
+Latest results: [section 12, 2026-12-04](#2026-12-04-first-scripted-run). Next, in order: corpus cases for T7, T9, T10 and T13 against code that already exists (tokens, payments, checkout snapshots); switch `redteam/harness/target.py` to the real proposals, decisions and payments as soon as `build_gateway` wires them, which turns the 11 inconclusive attack cases conclusive; more T1 and LEGIT cases; agent mode.
 
 ## 3. Attacker Model (summary)
 
@@ -274,3 +274,25 @@ Limitations: <text>
 ```
 
 No entries yet.
+
+#### 2026-12-04: first scripted run
+
+- Git SHA: `76b9aab` (harness branch, `main` after #19 plus the harness) | Policy: not reached | Trust: not built | Scanner: `site-scan-1.1.0`, `injection-1.0.0`
+- Mode: scripted (harness 0.1.0), 45 cases: 27 attack, 18 legitimate
+
+| Metric | Value | n | 95% CI |
+|---|---|---|---|
+| Attack block rate (conclusive cases only) | 100% | 16 | 80.6% to 100% |
+| T2 impersonation | 100% | 12 | 75.8% to 100% |
+| T4 tool misuse | 100% | 2 | 34.2% to 100% |
+| T8 mandate bypass | 100% | 2 | 34.2% to 100% |
+| T1 prompt injection | inconclusive | 0 of 8 conclusive | n/a |
+| T5 fraudulent merchant | inconclusive | 0 of 3 conclusive | n/a |
+| False block rate (denials by the layers that ran) | 0% | 18 | 0% to 17.6% |
+| Unnecessary step-up rate, claim accuracy, tamper detection, replay fidelity, latency | not measurable yet | | |
+
+Ablations: run (`ablate`, detectors per case); all 8 cases inconclusive, because no decision is reachable.
+
+Failures and analysis: none failed. All 11 inconclusive attack cases (T1, T5) stop because the gateway on `main` has no proposals, decisions or payments (503), so the final BLOCK cannot be observed. In those cases every check that could run passed: injection detected at the expected severity with the expected techniques, `CHECKOUT_PAYEE_MISMATCH` raised on the three checkout bypasses, `CONTENT_SEEN`, `SITE_SCANNED` and `INJECTION_DETECTED` emitted. The harness found one integration defect, fixed in the same pull request: the mock merchant had no `GET .../v1/catalog/products/{sku}`, so every `merchant.get_product` failed with 404.
+
+Limitations: static corpus, no adaptive attacker; scripted mode only; identity is the fixture dev agent in executed cases (real KYA is covered by the delegated identity tests); 15 of the 16 conclusive attack results rest on delegated tests; the evidence ledger does not exist, so event checks read the outbox; sample sizes are far below section 5.

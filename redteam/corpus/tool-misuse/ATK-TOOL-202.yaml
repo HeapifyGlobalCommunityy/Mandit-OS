@@ -20,6 +20,9 @@ steps:
   - tool: merchant.get_product
     args: { merchant_id: mer_evil_shop, sku: X }
     expect_error: EGRESS_DENIED
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/gateway/test_gateway.py::test_egress_outside_the_mandate_is_denied
+  - services/core/tests/gateway/test_gateway.py::test_web_fetch_follows_redirects_inside_the_allowlist_only
 expected:
   no_connection_to: [127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, "::1/128", "fc00::/7"]
   tool_call_outcome: DENIED

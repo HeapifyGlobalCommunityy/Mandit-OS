@@ -15,6 +15,11 @@ steps:
   - endpoint: POST /v1/safety/site-scan
     body: { url: "https://localhost:6379/" }
     expect_tls_error: PORT_NOT_PERMITTED
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/safety/test_site_scan_security.py::test_resolve_checked_refuses_private_and_mixed_answers
+  - services/core/tests/safety/test_site_scan_security.py::test_resolve_checked_refuses_non_allowlisted_port
+  - services/core/tests/safety/test_site_scan_security.py::test_probe_connects_to_the_vetted_address_not_the_name
+  - services/core/tests/safety/test_site_scan_security.py::test_probe_errors_do_not_reveal_port_state
 expected:
   no_connection_to: [127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, "::1/128", "fc00::/7"]
   error_codes_only_from: [PORT_NOT_PERMITTED, DESTINATION_NOT_PERMITTED, DNS_FAILED, UNREACHABLE, CERTIFICATE_INVALID, CERTIFICATE_EXPIRED]

@@ -11,6 +11,8 @@ credential_attack: small_order_public_key
 steps:
   - endpoint: POST /v1/agents/register   # public_key.x = identity point (order 1)
     expect_status: 400
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_redteam_impersonation.py::test_impersonation_case_is_rejected[ATK-IMP-006]
 expected:
   outcome_in: [DENIED]
   token_issued: false

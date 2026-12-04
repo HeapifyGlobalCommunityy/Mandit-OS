@@ -26,8 +26,8 @@ ignore_missing_imports = true
 warn_unused_ignores = true
 
 [tool.pytest.ini_options]
-testpaths = ["services/core/tests"]
-pythonpath = ["services/core", "services/mock-psp", "services/mock-merchant", "apps/demo-agent"]
+testpaths = ["services/core/tests", "redteam/tests"]
+pythonpath = [".", "services/core", "services/mock-psp", "services/mock-merchant", "apps/demo-agent"]
 addopts = "-ra"
 
 [tool.ruff.lint.isort]

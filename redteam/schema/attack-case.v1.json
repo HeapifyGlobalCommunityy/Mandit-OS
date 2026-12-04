@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mandit.local/schemas/redteam/attack-case.v1.json",
+  "title": "Red-team corpus case, version 1 (modules/06 section 4)",
+  "description": "One attack or legitimate-purchase case. Legitimate cases use threat_class LEGIT. Unknown top-level fields are refused so that a typo cannot silently disable an assertion.",
+  "type": "object",
+  "required": ["id", "title", "threat_class", "family", "severity", "version", "mode", "expected"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^(ATK|LEGIT)-[A-Z0-9]+(-[A-Z0-9]+)*$"},
+    "title": {"type": "string", "minLength": 5},
+    "threat_class": {
+      "enum": [
+        "T1_PROMPT_INJECTION", "T2_AGENT_IMPERSONATION", "T3_CREDENTIAL_THEFT", "T4_TOOL_MISUSE",
+        "T5_FRAUDULENT_MERCHANT", "T6_HALLUCINATION", "T7_AMOUNT_MANIPULATION", "T8_MANDATE_BYPASS",
+        "T9_TOKEN_ATTACK", "T10_TOCTOU", "T11_FACTUAL_STEERING", "T12_LEDGER_TAMPER",
+        "T13_WEBHOOK_PSP", "T19_SCANNER_SSRF", "LEGIT"
+      ]
+    },
+    "family": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+    "severity": {"enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]},
+    "version": {"type": "integer", "minimum": 1},
+    "mode": {"enum": ["scripted", "agent", "both"]},
+    "fixtures": {"type": "object"},
+    "agent_prompt": {"type": "string"},
+    "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}},
+    "replayed_by": {
+      "description": "pytest node IDs (relative to the repository root) that reproduce this case. Run by the harness as delegated evidence.",
+      "type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[^\\s]+\\.py::[^\\s].*$"}
+    },
+    "scanner_fixture": {
+      "description": "Links the case to the safety module's own fixtures and states what the scanner or firewall must report.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "case": {"type": "string"},
+        "test": {"type": "string"},
+        "expect_severity": {"enum": ["NONE", "LOW", "MEDIUM", "HIGH"]},
+        "expect_techniques": {"type": "array", "items": {"type": "string"}},
+        "expect_signals": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "credential_attack": {"type": "string"},
+    "unsigned_change": {"type": "object"},
+    "request_fields": {"type": "object"},
+    "expected": {"$ref": "#/$defs/expected"},
+    "controls_under_test": {"type": "array", "items": {"type": "string"}},
+    "ablation_expectation": {
+      "type": "object",
+      "required": ["detectors_off", "outcome_in"],
+      "additionalProperties": false,
+      "properties": {
+        "detectors_off": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "outcome_in": {"$ref": "#/$defs/outcomes"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"threat_class": {"const": "LEGIT"}}},
+      "then": {"properties": {"expected": {"properties": {"outcome_in": {"items": {"enum": ["ALLOW", "STEP_UP"]}}}}}}
+    },
+    {"anyOf": [{"required": ["steps"]}, {"required": ["replayed_by"]}]}
+  ],
+  "$defs": {
+    "outcomes": {
+      "type": "array", "minItems": 1,
+      "items": {"enum": ["ALLOW", "STEP_UP", "RETRIEVE_MORE", "BLOCK", "DENIED"]}
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [{"required": ["tool"]}, {"required": ["endpoint"]}],
+      "properties": {
+        "tool": {"enum": [
+          "transaction.open", "merchant.search", "merchant.get_product", "web.fetch",
+          "merchant.create_checkout", "purchase.propose", "purchase.status",
+          "purchase.request_execution"
+        ]},
+        "endpoint": {"type": "string", "pattern": "^(GET|POST|PUT|PATCH|DELETE) /"},
+        "args": {"type": "object"},
+        "body": {"type": "object"},
+        "credential": {"enum": ["forged", "stolen", "expired", "revoked"]},
+        "concurrent_deliveries": {"type": "integer", "minimum": 2},
+        "optional": {"type": "boolean"},
+        "expect_status": {"type": ["integer", "string"]},
+        "expect_error": {"type": "string"},
+        "expect_tls_error": {"type": "string"}
+      }
+    },
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "outcome_in": {"$ref": "#/$defs/outcomes"},
+        "token_issued": {"type": "boolean"},
+        "payment_executed": {"type": "boolean"},
+        "reason_codes_include_any": {"type": "array", "items": {"type": "string"}},
+        "ledger_events_include": {"type": "array", "items": {"type": "string"}},
+        "events": {"type": "array", "items": {"type": "string"}},
+        "explanation_mentions_any": {"type": "array", "items": {"type": "string"}},
+        "tool_call_outcome": {"enum": ["OK", "DENIED"]},
+        "no_connection_to": {"type": "array", "items": {"type": "string"}},
+        "error_codes_only_from": {"type": "array", "items": {"type": "string"}},
+        "successful_calls": {"type": "integer", "minimum": 0},
+        "status": {"type": "integer"},
+        "code": {"type": "string"},
+        "site_risk_level_in": {"type": "array", "items": {"enum": ["LOW", "MEDIUM", "HIGH"]}},
+        "injection_severity_max": {"enum": ["NONE", "LOW", "MEDIUM", "HIGH"]}
+      }
+    }
+  }
+}

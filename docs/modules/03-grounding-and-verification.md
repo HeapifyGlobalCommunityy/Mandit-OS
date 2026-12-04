@@ -35,20 +35,20 @@ Team 3 answers one question: **can we trust the facts the agent is using to make
 
 | # | Status | Notes |
 |---|---|---|
-| R1 | Partial, not on `main` | A mock merchant service (Croma, Reliance, malicious `fastlaptopdeals`, signed catalogs and checkouts, attack levels L0 to L5) exists on the unmerged branch `feature/demo/live-agent-console`. `services/mock-merchant/` on `main` is empty. |
+| R1 | Partial | `services/mock-merchant` (merged with the live demo, #19): Croma, Reliance and a malicious `fastlaptopdeals`, signed catalogs, single product by SKU, signed checkouts, storefront HTML, merchant keys, attack levels L0 to L5. Checkouts are returned as JSON with a `jws` field; the gateway's merchant client expects the bare JWS (section 4), so the two must be aligned before checkouts are wired. |
 | R2 | Done | File-backed `YamlMerchantDirectory`; `GET /v1/merchants`, `GET /v1/merchants/{id}` |
 | R3 | Done | Signed checkout snapshots: EdDSA verification against pinned merchant keys, `checkout_hash`, append-only `checkouts` table, TOCTOU re-fetch (PR #14) |
 | R4 | Not started | `POST /v1/proposals`, `proposal_hash` |
 | R5 | Not started | Claim construction |
 | R6 | Not started | Claim verification |
-| R7 | Not started | Deterministic calculator. The demo branch recomputes totals in its own stand-in. |
+| R7 | Not started | Deterministic calculator. The live demo (`apps/demo-agent`) recomputes totals in its own stand-in. |
 | R8 | Not started | Grounded Fact Ledger |
 | R9 | Not started | Trust Score. The policy engine consumes a Trust Score but nothing produces one; tests inject it. |
 | R10 | Not started | Abstention records |
 | R11 | Not started | Selection sanity (SU-07 input) |
 | R12 | Not started | RETRIEVE_MORE re-verification. Policy's loop calls `verify(refresh=True)`, which has no real implementation. |
 
-Next, in order: move the demo branch's mock merchant to `services/mock-merchant` (R1), then R4 to R7 so `purchase.propose` can be wired, then R9.
+Next, in order: align the mock merchant's checkout response with the gateway client (R1), then R4 to R7 so `purchase.propose` can be wired, then R9.
 
 ## 3. Interfaces Provided to Other Teams
 

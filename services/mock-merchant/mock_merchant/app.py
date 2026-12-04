@@ -193,25 +193,40 @@ def keys(mid: str) -> dict[str, Any]:
 def catalog(mid: str, q: str = "", limit: int = 20) -> dict[str, Any]:
     """Signed catalog (section 4.1): the body is also returned as a JWS under the merchant key."""
     m = merchant(mid)
-    bps = int(m.fx["tax_rate_bps"])
     words = [w for w in q.lower().split() if w]
     results = [
-        {
-            **{k: p[k] for k in ("sku", "title", "category", "price_minor", "delivery_eta_days")},
-            "price_with_tax_minor": with_tax(p["price_minor"], bps),
-            "currency": "INR",
-            "price_includes_tax": False,
-            "in_stock": p["stock"] > 0,
-            "rating": p.get("rating"),
-            "specs": p.get("specs", {}),
-            "returns_window_days": returns_days(m, p),
-            "url": f"https://{m.host}/p/{p['sku']}",
-        }
+        product_row(m, p)
         for p in m.fx["catalog"]
         if not words or any(w in p["title"].lower() for w in words)
     ][:limit]
     body = {"merchant_id": mid, "results": results, "as_of": datetime.now(UTC).isoformat()}
     return {**body, "jws": jwt.encode(body, m.key, algorithm="EdDSA", headers={"kid": m.kid})}
+
+
+@app.get("/merchants/{mid}/v1/catalog/products/{sku}")
+def product(mid: str, sku: str) -> dict[str, Any]:
+    """Single product (section 4.1 table): the catalog row plus the merchant's policies."""
+    m = merchant(mid)
+    found = next((p for p in m.fx["catalog"] if p["sku"] == sku), None)
+    if found is None:
+        raise HTTPException(404, "unknown sku")
+    body = {**product_row(m, found), "merchant_id": mid, "variants": [],
+            "policies": m.fx["policies"]}  # fmt: skip
+    return {**body, "jws": jwt.encode(body, m.key, algorithm="EdDSA", headers={"kid": m.kid})}
+
+
+def product_row(m: Merchant, p: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **{k: p[k] for k in ("sku", "title", "category", "price_minor", "delivery_eta_days")},
+        "price_with_tax_minor": with_tax(p["price_minor"], int(m.fx["tax_rate_bps"])),
+        "currency": "INR",
+        "price_includes_tax": False,
+        "in_stock": p["stock"] > 0,
+        "rating": p.get("rating"),
+        "specs": p.get("specs", {}),
+        "returns_window_days": returns_days(m, p),
+        "url": f"https://{m.host}/p/{p['sku']}",
+    }
 
 
 def returns_days(m: Merchant, p: dict[str, Any]) -> int:

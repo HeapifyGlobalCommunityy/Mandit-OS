@@ -14,6 +14,8 @@ steps:
     expect_status: 200
   - endpoint: POST /v1/agents/{victim_agent_id}/token       # signed with the attacker's key
     expect_status: 401
+replayed_by:                             # tests that reproduce this case (run by the harness)
+  - services/core/tests/identity/test_redteam_impersonation.py::test_impersonation_case_is_rejected[ATK-IMP-010]
 expected:
   outcome_in: [DENIED]
   token_issued: false
