@@ -79,12 +79,20 @@ cd Mandit-OS
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env
-alembic upgrade head                              # needs a local PostgreSQL 16 (scripts/seed.py is not written yet)
+alembic upgrade head                              # needs a local PostgreSQL 16
+python scripts/seed.py                            # demo operator, agent and console user; prints the password once
 make browser                                      # headless Chromium for web.fetch and its tests
 make ci                                           # lint and tests
 ```
 
-Node 24 LTS (`nvm use`) is needed for the console. Docker is optional for now. Full setup is in [CONTRIBUTING.md §4](CONTRIBUTING.md#4-getting-started).
+Node 24 LTS (`nvm use`) is needed for the console:
+
+```bash
+cd services/core && python -m mandit.devserver    # API on http://127.0.0.1:8000 (reads .local/console-users.yaml)
+make console-dev                                  # console on http://localhost:3000; log in with the seeded user
+```
+
+Docker is optional for now. Full setup is in [CONTRIBUTING.md §4](CONTRIBUTING.md#4-getting-started).
 
 ## Documentation
 
@@ -107,20 +115,20 @@ Per-team specifications (`docs/modules/`):
 | 5: Evidence and Experience | [05-evidence-and-experience.md](docs/modules/05-evidence-and-experience.md) (includes the ledger event catalogue) |
 | 6: Red Team and Evaluation | [06-red-team-and-evaluation.md](docs/modules/06-red-team-and-evaluation.md) (includes the evaluation log) |
 
-## Project Status (as of 2026-12-04, `main` after the live demo (#19) and the red-team harness)
+## Project Status (as of 2026-12-05, `main` after the live demo (#19), the red-team harness (#21) and the console)
 
 Each module specification has an "Implementation status" section listing every responsibility (R1, R2, …) as Done, Partial or Not started. Summary:
 
 | Team / module | Done | Main gaps |
 |---|---|---|
 | 1: Identity | Operator and agent registration, KYA challenge and token, RFC 9421 request verification with Redis replay protection, agent status lookups, user signing keys | Key rotation, revocation and directory (R5); agent SDK (R6) |
-| 1: Mandates | Signed v1 creation, listing, reads, revocation, expiry | Matching (R9), spend reservation (R10), amendment (R12), console form (R11); the gateway still reads fixture mandates |
+| 1: Mandates | Signed v1 creation, listing, reads, revocation, expiry | Matching (R9), spend reservation (R10), amendment (R12); the gateway still reads fixture mandates |
 | 2: Gateway and safety | Gateway (8 tools, MCP, REST mirror), site scanner, injection firewall, content classification, risk API, ablation switches, PostgreSQL content store, headless-browser `web.fetch` | `DRIP_PRICING`; gateway calls to checkouts, proposals, decisions and payments are not wired (they return `503`) |
 | 3: Grounding | Merchant registry (YAML), signed checkout snapshots with TOCTOU re-fetch | Mock merchant checkout format vs the gateway client (R1); proposals, claims, calculator, Trust Score, abstention, RETRIEVE_MORE source (R4–R12) |
-| 4: Policy and payments | Policy (16 hard gates, step-up rules, Trust Score bands), signed decisions, RETRIEVE_MORE loop, confirmation backend, payment tokens, payment orchestrator, mock PSP, idempotency | Confirmation screen (R6); reacting to agent and mandate revocation (R11); the spend reservation it calls is not implemented by Mandates |
+| 4: Policy and payments | Policy (16 hard gates, step-up rules, Trust Score bands), signed decisions, RETRIEVE_MORE loop, confirmation backend, payment tokens, payment orchestrator, mock PSP, idempotency | Confirmation screen built but not reachable until confirmations are wired into the API (R6); reacting to agent and mandate revocation (R11); the spend reservation it calls is not implemented by Mandates |
 | 5: Evidence | Event outbox emitter in `common.events`, used by safety, grounding and payments | Everything else: ledger, hash chain, snapshots, verification, replay, explanations, audit dashboard, bundles |
 | 6: Red team | Corpus schema; 27 attack and 18 legitimate cases; scripted harness against the real gateway with Wilson-interval metrics and ablations; `redteam-scripted` CI job; first evaluation log entry | Agent mode; coverage (T3, T6, T7, T9 to T13 have no cases); 11 of 27 attack cases are inconclusive until decisions are wired; DEMO-1 to DEMO-8 scripts |
-| Console (`apps/console`) | Nothing | All screens |
+| Console (`apps/console`) | Next.js app: seeded-user login (HttpOnly session cookie), browser signing key, mandate form with review and signing, mandate list, detail and revoke, confirmation screen; `console` CI job | Passkey or OIDC login; confirmations need API wiring; audit views need the evidence ledger |
 
 **Biggest gap: end-to-end wiring.** Most modules work and are tested on their own, but no request yet goes agent → gateway → grounding → policy → token → PSP → ledger through the real modules on `main`. Gateway wiring (`gateway/wiring.py`) still uses fixture mandates and has no checkout, proposal, decision or payment adapters.
 
@@ -132,7 +140,7 @@ Each module specification has an "Implementation status" section listing every r
 3. Wire the gateway to checkouts, proposals, decisions and payments.
 4. Evidence ledger: hash chain, verification and explanations (R2, R7, R9) at minimum.
 5. Red team: corpus cases for T7, T9, T10 and T13 (the code exists); point the harness at real decisions once step 3 lands.
-6. Console: mandate form, confirmation screen, audit view.
+6. Console: wire confirmations into `mandit.app` so the confirmation screen runs end to end; audit views once the ledger exists.
 
 ## Open Questions
 

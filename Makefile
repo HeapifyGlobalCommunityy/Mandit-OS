@@ -5,7 +5,7 @@ PY_SRC := services sdk apps redteam scripts
 STRICT_MODULES := services/core/mandit/common services/core/mandit/policy services/core/mandit/tokens
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.24.3
 
-.PHONY: help install install-demo browser demo lint format test migrations secrets redteam ci
+.PHONY: help install install-demo browser demo lint format test migrations secrets redteam console console-dev ci
 
 help:
 	@echo "install     install runtime and dev dependencies"
@@ -16,6 +16,8 @@ help:
 	@echo "migrations  alembic round trip against DATABASE_URL (needs Postgres)"
 	@echo "secrets     gitleaks over the git history (needs Docker)"
 	@echo "redteam     scripted red-team corpus (report in redteam/reports/; needs Postgres + Redis for identity cases)"
+	@echo "console     console: npm ci, vitest, next build (typecheck included), tsc"
+	@echo "console-dev console dev server on :3000 against MANDIT_API_URL (default http://127.0.0.1:8000)"
 	@echo "ci          lint + test (what you should run before opening a PR)"
 	@echo "install-demo  install the live demo agent's extra dependency (google-genai)"
 	@echo "demo        start the mock merchant and the live demo console (needs GEMINI_API_KEY)"
@@ -59,3 +61,9 @@ redteam:
 	$(PYTHON) -m redteam.harness run --mode scripted --fail-on MEDIUM --report $(REDTEAM_REPORT)
 
 ci: lint test
+
+console:
+	cd apps/console && npm ci --no-audit --no-fund && npm test && npx next build && npm run typecheck
+
+console-dev:
+	cd apps/console && npm run dev
