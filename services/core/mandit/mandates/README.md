@@ -10,7 +10,7 @@ Read and list responses reflect expiry immediately. For durable expiry transitio
 |---|---|
 | Signed v1 creation, owner listing, authorized reads, revocation, expiry worker (R8) | Implemented (PR #17) |
 | Gateway uses this registry | **Not yet**: the gateway still reads `FixtureMandates` (`gateway/wiring.py`) |
-| Matching with coded reasons (R9) | Not started |
+| Matching with coded reasons (R9) | Implemented (`matching.py`, `MandateRegistry.match`, `POST /v1/mandates/{id}/match`) |
 | Spend reservation `reserve_spend` / `commit_spend` / `release_spend` (R10) | Not started. The payment orchestrator already calls these through its `MandateClient` protocol. |
 | Amendment through `supersedes` (R12) | Not started |
 | Console mandate form (R11) | Not started (no console app) |
