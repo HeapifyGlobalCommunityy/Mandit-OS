@@ -104,3 +104,28 @@ class Mandate(Strict):
 
 class Revocation(Strict):
     reason: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+
+
+class MatchRequest(Strict):
+    """Strict HTTP payload for POST /v1/mandates/{mandate_id}/match (modules/01 §7.5)."""
+
+    agent_id: Annotated[str, Field(pattern=r"^agt_[A-Za-z0-9_-]{1,64}$")]
+    agent_key_thumbprint: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]
+    merchant_id: Name
+    domain: Name
+    categories: Names
+    line_types: Names
+    amount_minor: Positive
+    currency: Annotated[str, Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")]
+    payment_method: Name
+    delivery_days: Amount | None = None
+    returns_window_days: Amount | None = None
+    evaluated_at: Timestamp
+    proposal_id: Annotated[str, Field(pattern=r"^prp_[A-Za-z0-9_-]{1,64}$")] | None = None
+    transaction_id: Annotated[str, Field(pattern=r"^txn_[A-Za-z0-9_-]{1,64}$")] | None = None
+
+    def parse_evaluated_at(self) -> datetime:
+        try:
+            return datetime.fromisoformat(self.evaluated_at)
+        except ValueError:
+            raise MandateError("MANDATE_MALFORMED") from None
