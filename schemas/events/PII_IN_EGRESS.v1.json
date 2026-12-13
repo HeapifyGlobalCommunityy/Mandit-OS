@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tool_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pattern_types": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "tool_name",
+    "pattern_types"
+  ],
+  "title": "PII_IN_EGRESS",
+  "type": "object"
+}

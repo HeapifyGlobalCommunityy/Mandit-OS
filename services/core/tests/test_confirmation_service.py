@@ -980,11 +980,11 @@ def test_event_outbox_transactional_persistence(db_session):
         evt_id = await events.emit(
             db_session,
             transaction_id="txn_outbox_test",
-            event_type="TEST_EVENT",
-            producer="test",
-            actor={"type": "SERVICE", "id": "test_actor"},
-            refs={"key": "val"},
-            payload={"test_param": 123},
+            event_type="CONFIRMATION_EXPIRED",
+            producer="confirmation",
+            actor={"type": "SERVICE", "id": "mandit-confirmation"},
+            refs={"confirmation_id": "cnf_outbox_test"},
+            payload={"expired_at": "2026-11-23T10:00:00Z"},
         )
         db_session.commit()
 
@@ -996,8 +996,8 @@ def test_event_outbox_transactional_persistence(db_session):
         assert len(result) >= 1
         draft = result[-1].event_draft
         assert draft["event_id"] == evt_id
-        assert draft["event_type"] == "TEST_EVENT"
+        assert draft["event_type"] == "CONFIRMATION_EXPIRED"
         assert draft["transaction_id"] == "txn_outbox_test"
-        assert draft["payload"]["test_param"] == 123
+        assert draft["payload"]["expired_at"] == "2026-11-23T10:00:00Z"
 
     asyncio.run(_run())

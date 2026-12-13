@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "reason"
+  ],
+  "title": "MANDATE_REVOKED",
+  "type": "object"
+}

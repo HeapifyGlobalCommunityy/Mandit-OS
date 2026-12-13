@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "rail": {
+      "type": "string",
+      "enum": [
+        "CARD",
+        "UPI"
+      ]
+    },
+    "amount_minor": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  },
+  "required": [
+    "rail",
+    "amount_minor",
+    "currency"
+  ],
+  "title": "PAYMENT_CREATED",
+  "type": "object"
+}

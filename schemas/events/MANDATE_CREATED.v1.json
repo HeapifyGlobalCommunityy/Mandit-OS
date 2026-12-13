@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "constraints_digest": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "expires_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|\\+00:00)$"
+    },
+    "supersedes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "digest",
+    "constraints_digest",
+    "expires_at",
+    "supersedes"
+  ],
+  "title": "MANDATE_CREATED",
+  "type": "object"
+}

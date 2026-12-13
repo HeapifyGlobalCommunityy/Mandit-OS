@@ -313,7 +313,11 @@ class TokenServiceImpl:
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
-                {"decision_id": decision_id, "mandate_id": mandate_id},
+                {
+                    "decision_id": decision_id,
+                    "proposal_id": decision.proposal_id,
+                    "mandate_id": mandate_id,
+                },
                 {"code": TokenErrorCode.MANDATE_INVALID, "mandate_id": mandate_id},
                 transaction_id=getattr(decision, "transaction_id", None),
             )
@@ -329,7 +333,11 @@ class TokenServiceImpl:
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
-                {"decision_id": decision_id, "reservation_id": reservation_id},
+                {
+                    "decision_id": decision_id,
+                    "proposal_id": decision.proposal_id,
+                    "reservation_id": reservation_id,
+                },
                 {"code": TokenErrorCode.RESERVATION_MISMATCH, "reason": "RESERVATION_NOT_FOUND"},
                 transaction_id=getattr(decision, "transaction_id", None),
             )
@@ -347,7 +355,11 @@ class TokenServiceImpl:
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
-                {"decision_id": decision_id, "reservation_id": reservation_id},
+                {
+                    "decision_id": decision_id,
+                    "proposal_id": decision.proposal_id,
+                    "reservation_id": reservation_id,
+                },
                 {
                     "code": TokenErrorCode.RESERVATION_MISMATCH,
                     "reason": "PROPOSAL_OR_MANDATE_MISMATCH",
@@ -364,7 +376,11 @@ class TokenServiceImpl:
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
-                {"decision_id": decision_id, "reservation_id": reservation_id},
+                {
+                    "decision_id": decision_id,
+                    "proposal_id": decision.proposal_id,
+                    "reservation_id": reservation_id,
+                },
                 {"code": TokenErrorCode.RESERVATION_MISMATCH, "status": res_status},
                 transaction_id=getattr(decision, "transaction_id", None),
             )
@@ -404,7 +420,11 @@ class TokenServiceImpl:
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
-                {"decision_id": decision_id, "reservation_id": reservation_id},
+                {
+                    "decision_id": decision_id,
+                    "proposal_id": decision.proposal_id,
+                    "reservation_id": reservation_id,
+                },
                 {
                     "code": TokenErrorCode.RESERVATION_MISMATCH,
                     "expected_amount": refetched.amount_minor,
@@ -500,8 +520,11 @@ class TokenServiceImpl:
             },
             {
                 "token_id": token_id,
+                "merchant_id": refetched.merchant_id,
+                "payee_id": refetched.payee_id,
                 "amount_minor": refetched.amount_minor,
                 "currency": refetched.currency,
+                "checkout_hash": refetched.checkout_hash,
                 "rail": rail,
                 "expires_at": expires_at.isoformat(),
             },
@@ -538,7 +561,11 @@ class TokenServiceImpl:
         # 2. Check token claims against request parameters
         if claims.get("merchant_id") != req.merchant_id:
             await self._emit_rejection(
-                session, jti, claims.get("proposal_id", ""), TokenErrorCode.TOKEN_MERCHANT_MISMATCH
+                session,
+                jti,
+                claims.get("proposal_id", ""),
+                TokenErrorCode.TOKEN_MERCHANT_MISMATCH,
+                req,
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_MERCHANT_MISMATCH,
@@ -548,7 +575,11 @@ class TokenServiceImpl:
 
         if claims.get("payee_id") != req.payee_id:
             await self._emit_rejection(
-                session, jti, claims.get("proposal_id", ""), TokenErrorCode.TOKEN_PAYEE_MISMATCH
+                session,
+                jti,
+                claims.get("proposal_id", ""),
+                TokenErrorCode.TOKEN_PAYEE_MISMATCH,
+                req,
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_PAYEE_MISMATCH,
@@ -558,7 +589,11 @@ class TokenServiceImpl:
 
         if claims.get("amount_minor") != req.amount_minor:
             await self._emit_rejection(
-                session, jti, claims.get("proposal_id", ""), TokenErrorCode.TOKEN_AMOUNT_MISMATCH
+                session,
+                jti,
+                claims.get("proposal_id", ""),
+                TokenErrorCode.TOKEN_AMOUNT_MISMATCH,
+                req,
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_AMOUNT_MISMATCH,
@@ -568,7 +603,11 @@ class TokenServiceImpl:
 
         if claims.get("currency") != req.currency:
             await self._emit_rejection(
-                session, jti, claims.get("proposal_id", ""), TokenErrorCode.TOKEN_CURRENCY_MISMATCH
+                session,
+                jti,
+                claims.get("proposal_id", ""),
+                TokenErrorCode.TOKEN_CURRENCY_MISMATCH,
+                req,
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_CURRENCY_MISMATCH,
@@ -578,7 +617,11 @@ class TokenServiceImpl:
 
         if claims.get("checkout_hash") != req.checkout_hash:
             await self._emit_rejection(
-                session, jti, claims.get("proposal_id", ""), TokenErrorCode.TOKEN_CHECKOUT_MISMATCH
+                session,
+                jti,
+                claims.get("proposal_id", ""),
+                TokenErrorCode.TOKEN_CHECKOUT_MISMATCH,
+                req,
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_CHECKOUT_MISMATCH,
@@ -651,7 +694,7 @@ class TokenServiceImpl:
         # Check other rejection reasons
         if existing.status in (TokenStatus.REDEEMING.value, TokenStatus.REDEEMED.value):
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_ALREADY_REDEEMED
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_ALREADY_REDEEMED, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_ALREADY_REDEEMED,
@@ -661,7 +704,7 @@ class TokenServiceImpl:
 
         if existing.status == TokenStatus.REVOKED.value:
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_REVOKED
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_REVOKED, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_REVOKED,
@@ -672,7 +715,7 @@ class TokenServiceImpl:
         exp = ensure_tz(existing.expires_at)
         if existing.status == TokenStatus.EXPIRED.value or (exp is not None and exp <= now):
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_EXPIRED
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_EXPIRED, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_EXPIRED,
@@ -682,7 +725,7 @@ class TokenServiceImpl:
 
         if existing.merchant_id != req.merchant_id:
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_MERCHANT_MISMATCH
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_MERCHANT_MISMATCH, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_MERCHANT_MISMATCH,
@@ -692,7 +735,7 @@ class TokenServiceImpl:
 
         if existing.payee_id != req.payee_id:
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_PAYEE_MISMATCH
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_PAYEE_MISMATCH, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_PAYEE_MISMATCH,
@@ -702,7 +745,7 @@ class TokenServiceImpl:
 
         if existing.amount_minor != req.amount_minor:
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_AMOUNT_MISMATCH
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_AMOUNT_MISMATCH, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_AMOUNT_MISMATCH,
@@ -712,7 +755,7 @@ class TokenServiceImpl:
 
         if existing.currency != req.currency:
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_CURRENCY_MISMATCH
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_CURRENCY_MISMATCH, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_CURRENCY_MISMATCH,
@@ -722,7 +765,7 @@ class TokenServiceImpl:
 
         if existing.checkout_hash != req.checkout_hash:
             await self._emit_rejection(
-                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_CHECKOUT_MISMATCH
+                session, jti, existing.proposal_id, TokenErrorCode.TOKEN_CHECKOUT_MISMATCH, req
             )
             raise TokenRedemptionRejected(
                 TokenErrorCode.TOKEN_CHECKOUT_MISMATCH,
@@ -731,7 +774,7 @@ class TokenServiceImpl:
             )
 
         await self._emit_rejection(
-            session, jti, existing.proposal_id, TokenErrorCode.TOKEN_REDEMPTION_FAILED
+            session, jti, existing.proposal_id, TokenErrorCode.TOKEN_REDEMPTION_FAILED, req
         )
         raise TokenRedemptionRejected(
             TokenErrorCode.TOKEN_REDEMPTION_FAILED,
@@ -954,10 +997,21 @@ class TokenServiceImpl:
         token_id: str,
         proposal_id: str,
         code: str,
+        req: TokenRedeemRequest,
     ) -> None:
+        refs = {"token_id": token_id}
+        if proposal_id:
+            refs["proposal_id"] = proposal_id
         await self._emit_event(
             session,
             "TOKEN_REDEMPTION_REJECTED",
-            {"token_id": token_id, "proposal_id": proposal_id},
-            {"code": code},
+            refs,
+            {
+                "code": code,
+                "attempted": {
+                    "merchant_id": req.merchant_id,
+                    "amount_minor": req.amount_minor,
+                    "currency": req.currency,
+                },
+            },
         )

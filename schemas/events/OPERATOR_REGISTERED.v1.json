@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "legal_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "legal_name",
+    "domain"
+  ],
+  "title": "OPERATOR_REGISTERED",
+  "type": "object"
+}

@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "incident_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "severity": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "incident_type",
+    "code",
+    "severity"
+  ],
+  "title": "INCIDENT_LOGGED",
+  "type": "object"
+}

@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "critical_unverified": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "reconciled": {
+      "type": "boolean"
+    },
+    "computed_total_minor": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "verifier_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "attempt",
+    "critical_unverified",
+    "reconciled",
+    "computed_total_minor",
+    "verifier_version",
+    "snapshot_id"
+  ],
+  "title": "VERIFICATION_COMPLETED",
+  "type": "object"
+}
