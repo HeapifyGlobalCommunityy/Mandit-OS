@@ -1,13 +1,19 @@
 """Core hash-chain append and verification service for the Evidence Ledger (Team 5).
 
 Implements PR #1 (Gate G1):
+- Persistent Ed25519 key bootstrap from environment configuration (fail-closed)
+- Key-ID (`signer_key_id`) public-key resolution supporting key rotation
 - Canonical JCS + SHA-256 event hashing and Ed25519 signing/verification
 - Append-only ledger writes serialized via PostgreSQL pg_advisory_xact_lock
-- Global and transaction/range chain verification detecting all 5 tamper codes
+- Full global-window and transaction-provenance verification detecting all 5 tamper codes
 """
 
 import inspect
+import json
+import os
+import re
 import uuid
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,7 +23,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from mandit.common import hashing
-from mandit.common.crypto import Ed25519Signer, b64url_decode, b64url_encode
+from mandit.common.crypto import (
+    Ed25519Signer,
+    b64url_decode,
+    b64url_encode,
+    decode_fixed_base64url,
+)
 from mandit.evidence.models import LedgerEventModel, LedgerPayloadModel, ensure_tz
 from mandit.evidence.schemas import (
     ChainFailure,
@@ -28,9 +39,116 @@ from mandit.evidence.schemas import (
 
 GENESIS = "sha256:" + "0" * 64
 MANDIT_LEDGER_KEY_ID = "mandit-ledger-2026-11"
+LEDGER_SIGNING_KEY_ENV = "MANDIT_LEDGER_SIGNING_KEY"
+LEDGER_KEY_ID_ENV = "MANDIT_LEDGER_KEY_ID"
+LEDGER_PUBLIC_KEY_ENV = "MANDIT_LEDGER_PUBLIC_KEY"
+LEDGER_PUBLIC_KEYS_ENV = "MANDIT_LEDGER_PUBLIC_KEYS"
 LEDGER_ADVISORY_LOCK_ID = 505_001
 
-_DEFAULT_SIGNER = Ed25519Signer(key_id=MANDIT_LEDGER_KEY_ID)
+_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+KeyResolver = (
+    Mapping[str, ed25519.Ed25519PublicKey] | Callable[[str], ed25519.Ed25519PublicKey | None]
+)
+
+
+class LedgerConfigurationError(RuntimeError):
+    """Raised when required ledger signing or verification key configuration is missing/invalid."""
+
+
+def _validate_key_id(key_id: str, env_name: str) -> str:
+    if not _KEY_ID_RE.fullmatch(key_id):
+        raise LedgerConfigurationError(f"{env_name} must be 1-64 characters of [A-Za-z0-9._-]")
+    return key_id
+
+
+def _decode_public_key(encoded: str, label: str) -> ed25519.Ed25519PublicKey:
+    try:
+        raw = decode_fixed_base64url(encoded.strip(), 32)
+        return ed25519.Ed25519PublicKey.from_public_bytes(raw)
+    except Exception as exc:
+        raise LedgerConfigurationError(
+            f"{label} must be canonical base64url of a 32-byte Ed25519 public key"
+        ) from exc
+
+
+def load_ledger_signer_from_env(environ: Mapping[str, str] = os.environ) -> Ed25519Signer:
+    """Load the persistent Ed25519 ledger signing key from configuration.
+
+    Reads `MANDIT_LEDGER_SIGNING_KEY` (canonical unpadded base64url of a 32-byte Ed25519 seed)
+    and optional `MANDIT_LEDGER_KEY_ID` (default `MANDIT_LEDGER_KEY_ID`). Fails closed with
+    `LedgerConfigurationError` if missing or malformed; never generates an ephemeral fallback.
+    """
+    key_id = _validate_key_id(
+        environ.get(LEDGER_KEY_ID_ENV) or MANDIT_LEDGER_KEY_ID,
+        LEDGER_KEY_ID_ENV,
+    )
+    encoded = environ.get(LEDGER_SIGNING_KEY_ENV, "").strip()
+    if not encoded:
+        raise LedgerConfigurationError(
+            f"{LEDGER_SIGNING_KEY_ENV} is not set; ledger signing is disabled"
+        )
+    try:
+        seed = decode_fixed_base64url(encoded, 32)
+    except ValueError as exc:
+        raise LedgerConfigurationError(
+            f"{LEDGER_SIGNING_KEY_ENV} must be canonical base64url of a 32-byte Ed25519 seed"
+        ) from exc
+    return Ed25519Signer(ed25519.Ed25519PrivateKey.from_private_bytes(seed), key_id=key_id)
+
+
+def load_ledger_public_keys_from_env(
+    environ: Mapping[str, str] = os.environ,
+) -> dict[str, ed25519.Ed25519PublicKey]:
+    """Load trusted Ed25519 ledger verification public keys indexed by key_id.
+
+    Supports:
+    - `MANDIT_LEDGER_PUBLIC_KEYS`: JSON object mapping `key_id -> base64url(32-byte raw public key)`
+    - `MANDIT_LEDGER_PUBLIC_KEY` (paired with `MANDIT_LEDGER_KEY_ID`)
+    - `MANDIT_LEDGER_SIGNING_KEY` (derives the active signer's public key)
+
+    Fails closed with `LedgerConfigurationError` if any configured key is malformed or none exist.
+    """
+    keys: dict[str, ed25519.Ed25519PublicKey] = {}
+
+    raw_map = environ.get(LEDGER_PUBLIC_KEYS_ENV, "").strip()
+    if raw_map:
+        try:
+            parsed = json.loads(raw_map)
+        except json.JSONDecodeError as exc:
+            raise LedgerConfigurationError(
+                f"{LEDGER_PUBLIC_KEYS_ENV} must be a valid JSON object"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise LedgerConfigurationError(
+                f"{LEDGER_PUBLIC_KEYS_ENV} must be a JSON object mapping key_id to public key"
+            )
+        for kid, pub_b64 in parsed.items():
+            if not isinstance(kid, str) or not isinstance(pub_b64, str):
+                raise LedgerConfigurationError(
+                    f"{LEDGER_PUBLIC_KEYS_ENV} entries must map string key_id to string public key"
+                )
+            _validate_key_id(kid, LEDGER_PUBLIC_KEYS_ENV)
+            keys[kid] = _decode_public_key(pub_b64, f"{LEDGER_PUBLIC_KEYS_ENV}[{kid}]")
+
+    single_pub = environ.get(LEDGER_PUBLIC_KEY_ENV, "").strip()
+    if single_pub:
+        kid = _validate_key_id(
+            environ.get(LEDGER_KEY_ID_ENV) or MANDIT_LEDGER_KEY_ID,
+            LEDGER_KEY_ID_ENV,
+        )
+        keys[kid] = _decode_public_key(single_pub, LEDGER_PUBLIC_KEY_ENV)
+
+    if environ.get(LEDGER_SIGNING_KEY_ENV, "").strip():
+        active_signer = load_ledger_signer_from_env(environ)
+        keys.setdefault(active_signer.key_id, active_signer.public_key)
+
+    if not keys:
+        raise LedgerConfigurationError(
+            "No ledger verification keys configured; set MANDIT_LEDGER_PUBLIC_KEYS, "
+            "MANDIT_LEDGER_PUBLIC_KEY, or MANDIT_LEDGER_SIGNING_KEY"
+        )
+    return keys
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -180,7 +298,7 @@ async def append_event(
     signer: Ed25519Signer | None = None,
 ) -> LedgerEventEnvelope:
     """Append a single hash-chained, Ed25519-signed event to the evidence ledger."""
-    active_signer = signer or _DEFAULT_SIGNER
+    active_signer = signer if signer is not None else load_ledger_signer_from_env()
     resolved_event_id = event_id or f"evt_{uuid.uuid4().hex}"
     resolved_occurred_at = normalize_occurred_at(occurred_at)
     dialect = await _dialect_name(session)
@@ -292,12 +410,12 @@ def _check_global_sequence_and_links(rows: list[LedgerEventModel]) -> list[Chain
     return failures
 
 
-def _check_window_sequence_and_links(
+def _check_range_sequence_and_links(
     window_by_seq: dict[int, LedgerEventModel],
     first_seq: int,
     last_seq: int,
 ) -> list[ChainFailure]:
-    """Verify continuity and boundary links for a filtered global chain slice."""
+    """Verify continuity and boundary links for an explicit seq_range slice."""
     failures: list[ChainFailure] = []
 
     for seq in range(first_seq, last_seq + 1):
@@ -361,12 +479,31 @@ def _check_window_sequence_and_links(
     return failures
 
 
+def _build_key_resolver(
+    *,
+    trusted_keys: KeyResolver | None,
+    signer: Ed25519Signer | None,
+) -> Callable[[str], ed25519.Ed25519PublicKey | None]:
+    """Build a fail-closed key resolver mapping signer_key_id -> Ed25519PublicKey."""
+    if trusted_keys is not None:
+        if callable(trusted_keys):
+            return trusted_keys
+        key_map = dict(trusted_keys)
+        return key_map.get
+
+    if signer is not None:
+        return lambda key_id: signer.public_key if key_id == signer.key_id else None
+
+    env_keys = load_ledger_public_keys_from_env()
+    return env_keys.get
+
+
 def _check_event_integrity(
     row: LedgerEventModel,
     payload_row: LedgerPayloadModel | None,
-    signer: Ed25519Signer | ed25519.Ed25519PublicKey,
+    resolve_key: Callable[[str], ed25519.Ed25519PublicKey | None],
 ) -> list[ChainFailure]:
-    """Verify payload digest, event_hash recomputation, and Ed25519 signature."""
+    """Verify payload digest, event_hash recomputation, and key-ID Ed25519 signature."""
     failures: list[ChainFailure] = []
 
     if payload_row is None:
@@ -420,7 +557,19 @@ def _check_event_integrity(
             )
         )
 
-    if not verify_event_signature(signer, row.event_hash, row.signature):
+    public_key = resolve_key(row.signer_key_id) if row.signer_key_id else None
+    if public_key is None:
+        failures.append(
+            ChainFailure(
+                seq=row.seq,
+                code="LEDGER_SIGNATURE_INVALID",
+                expected="known signer_key_id",
+                actual=row.signer_key_id or "MISSING",
+                event_id=row.event_id,
+                detail=f"Unknown or missing signer_key_id '{row.signer_key_id}'",
+            )
+        )
+    elif not verify_event_signature(public_key, row.event_hash, row.signature):
         failures.append(
             ChainFailure(
                 seq=row.seq,
@@ -440,10 +589,20 @@ async def verify(
     transaction_id: str | None = None,
     seq_range: tuple[int, int] | None = None,
     *,
-    signer: Ed25519Signer | ed25519.Ed25519PublicKey | None = None,
+    trusted_keys: KeyResolver | None = None,
+    signer: Ed25519Signer | None = None,
 ) -> ChainVerification:
-    """Verify ledger chain continuity, hashes, payloads, and signatures."""
-    active_signer: Ed25519Signer | ed25519.Ed25519PublicKey = signer or _DEFAULT_SIGNER
+    """Verify ledger chain continuity, hashes, payloads, and key-resolved signatures.
+
+    - Global (`transaction_id is None and seq_range is None`): verifies the entire global chain
+      from `seq = 1` (`GENESIS`).
+    - Transaction-scoped (`transaction_id is not None`): establishes the full global chain
+      prefix from `seq = 1` through the transaction's latest `seq` and verifies every event in
+      that window (including intervening events from other transactions) to prove provenance.
+    - Range-scoped (`seq_range is not None` without `transaction_id`): verifies continuity and
+      boundary links across `seq_range`.
+    """
+    resolve_key = _build_key_resolver(trusted_keys=trusted_keys, signer=signer)
 
     stmt = (
         select(LedgerEventModel)
@@ -472,12 +631,24 @@ async def verify(
 
     first_seq = int(target_rows[0].seq)
     last_seq = int(target_rows[-1].seq)
-    is_global = transaction_id is None and seq_range is None
 
-    if is_global:
-        window_rows = target_rows
-        failures = _check_global_sequence_and_links(window_rows)
-        rows_to_check = window_rows
+    if transaction_id is not None:
+        # Prove provenance from GENESIS (seq = 1) through the transaction's latest seq,
+        # verifying every intervening global event as well.
+        prefix_stmt = (
+            select(LedgerEventModel)
+            .where(LedgerEventModel.seq <= last_seq)
+            .order_by(LedgerEventModel.seq.asc())
+            .execution_options(populate_existing=True)
+        )
+        prefix_res = await _maybe_await(session.execute(prefix_stmt))
+        rows_to_check = list(prefix_res.scalars().all())
+        failures = _check_global_sequence_and_links(rows_to_check)
+        checked_count = len(rows_to_check)
+    elif seq_range is None:
+        rows_to_check = target_rows
+        failures = _check_global_sequence_and_links(rows_to_check)
+        checked_count = len(rows_to_check)
     else:
         win_stmt = (
             select(LedgerEventModel)
@@ -491,8 +662,9 @@ async def verify(
         win_res = await _maybe_await(session.execute(win_stmt))
         window_rows = list(win_res.scalars().all())
         window_by_seq = {int(r.seq): r for r in window_rows}
-        failures = _check_window_sequence_and_links(window_by_seq, first_seq, last_seq)
+        failures = _check_range_sequence_and_links(window_by_seq, first_seq, last_seq)
         rows_to_check = [r for r in window_rows if first_seq <= r.seq <= last_seq]
+        checked_count = len(rows_to_check)
 
     payload_hashes = {row.payload_hash for row in rows_to_check}
     payload_by_hash: dict[str, LedgerPayloadModel] = {}
@@ -507,15 +679,86 @@ async def verify(
 
     for row in rows_to_check:
         failures.extend(
-            _check_event_integrity(row, payload_by_hash.get(row.payload_hash), active_signer)
+            _check_event_integrity(row, payload_by_hash.get(row.payload_hash), resolve_key)
         )
 
     status: ChainStatus = "VERIFIED" if not failures else "TAMPERED"
     return ChainVerification(
         transaction_id=transaction_id,
         status=status,
-        checked_events=len(target_rows),
+        checked_events=checked_count,
         first_seq=first_seq,
         last_seq=last_seq,
         failures=failures,
     )
+
+
+class LedgerService:
+    """Configured core ledger service holding persistent signing and verification keys."""
+
+    def __init__(
+        self,
+        *,
+        signer: Ed25519Signer,
+        trusted_keys: KeyResolver | None = None,
+    ) -> None:
+        self._signer = signer
+        if trusted_keys is None:
+            self._trusted_keys: KeyResolver = {signer.key_id: signer.public_key}
+        elif callable(trusted_keys):
+            self._trusted_keys = trusted_keys
+        else:
+            merged = dict(trusted_keys)
+            merged.setdefault(signer.key_id, signer.public_key)
+            self._trusted_keys = merged
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] = os.environ) -> "LedgerService":
+        """Instantiate from environment configuration; fails closed when key config is missing."""
+        signer = load_ledger_signer_from_env(environ)
+        trusted = load_ledger_public_keys_from_env(environ)
+        trusted.setdefault(signer.key_id, signer.public_key)
+        return cls(signer=signer, trusted_keys=trusted)
+
+    async def append_event(
+        self,
+        session: Any,
+        *,
+        event_id: str | None = None,
+        transaction_id: str | None = None,
+        event_type: str,
+        schema_version: int = 1,
+        producer: str,
+        actor: dict[str, str],
+        refs: dict[str, str],
+        payload: dict[str, Any],
+        occurred_at: datetime | None = None,
+    ) -> LedgerEventEnvelope:
+        """Append a signed, hash-chained event using the configured persistent signer."""
+        return await append_event(
+            session,
+            event_id=event_id,
+            transaction_id=transaction_id,
+            event_type=event_type,
+            schema_version=schema_version,
+            producer=producer,
+            actor=actor,
+            refs=refs,
+            payload=payload,
+            occurred_at=occurred_at,
+            signer=self._signer,
+        )
+
+    async def verify(
+        self,
+        session: Any,
+        transaction_id: str | None = None,
+        seq_range: tuple[int, int] | None = None,
+    ) -> ChainVerification:
+        """Verify ledger events by resolving each event's `signer_key_id`."""
+        return await verify(
+            session,
+            transaction_id=transaction_id,
+            seq_range=seq_range,
+            trusted_keys=self._trusted_keys,
+        )

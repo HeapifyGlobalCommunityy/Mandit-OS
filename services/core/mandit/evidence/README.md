@@ -19,17 +19,25 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 | `replays` | Audit records comparing original vs replayed policy outcomes (`match`, `diff`). |
 | `event_outbox` | Transactional outbox populated by `mandit.common.events.emit()` (`EventOutboxModel`). |
 
-## 3. Write Path & Hash Chain
+## 3. Signing Key Bootstrap & Rotation
+
+- Signing keys are **never** ephemerally generated as a fallback. `load_ledger_signer_from_env()` and `LedgerService.from_env()` load the persistent 32-byte Ed25519 seed from `MANDIT_LEDGER_SIGNING_KEY` (unpadded base64url) and `MANDIT_LEDGER_KEY_ID` (default `mandit-ledger-2026-11`), failing closed with `LedgerConfigurationError` if missing or malformed.
+- Verification resolves each event's Ed25519 public key by `signer_key_id` via `trusted_keys` (mapping or resolver callable) or `load_ledger_public_keys_from_env()` (`MANDIT_LEDGER_PUBLIC_KEYS` JSON map for rotation, `MANDIT_LEDGER_PUBLIC_KEY`, or the configured signing key), failing closed with `LEDGER_SIGNATURE_INVALID` for missing/unknown `signer_key_id`.
+
+## 4. Write Path & Hash Chain
 
 1. Producing modules call `mandit.common.events.emit(session, ...)` inside their own database transaction, inserting an `event_draft` row into `event_outbox`.
 2. The ledger append path (`append_event()`) acquires a PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`) to serialize sequence assignment across concurrent producers (no-op fallback on SQLite in unit tests).
 3. It reads the latest `(seq, event_hash)` from `ledger_events` (starting at `seq = 1`, `prev_hash = GENESIS = "sha256:" + "0" * 64`).
 4. It computes `payload_hash = digest(payload)` via RFC 8785 JCS + SHA-256, then computes `event_hash = digest(...)` over `{seq, prev_hash, event_id, transaction_id, event_type, schema_version, producer, actor, refs, payload_hash, occurred_at}` with `occurred_at` normalized to canonical UTC ISO-8601 (`...Z`).
-5. It signs `event_hash.encode("utf-8")` using Ed25519 (`Ed25519Signer`), inserts into `ledger_payloads` idempotently (`ON CONFLICT DO NOTHING`), and inserts the new row into `ledger_events`.
+5. It signs `event_hash.encode("utf-8")` using the configured Ed25519 key, inserts into `ledger_payloads` idempotently (`ON CONFLICT DO NOTHING`), and inserts the new row into `ledger_events`.
 
-## 4. Verification & Tamper Codes
+## 5. Verification & Tamper Codes
 
-`verify(session, transaction_id=None, seq_range=None)` walks events ordered by `seq ASC`, verifies global chain continuity and per-event cryptographic integrity, and returns `ChainVerification` (`VERIFIED` or `TAMPERED`) with any detected failures:
+`verify(session, transaction_id=None, seq_range=None)` verifies chain continuity and cryptographic integrity, returning `ChainVerification` (`VERIFIED` or `TAMPERED`):
+
+- **Global verification (`transaction_id is None and seq_range is None`):** Walks all events from `seq = 1` (`GENESIS`).
+- **Transaction-scoped verification (`transaction_id is not None`):** Establishes the full global chain prefix from `seq = 1` (`GENESIS`) through the transaction's latest `seq` and performs full verification on **every** event in that global window (including intervening events from other transactions) to prove end-to-end provenance.
 
 | Code | Condition |
 |---|---|
@@ -37,19 +45,19 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 | `LEDGER_CHAIN_BROKEN` | `prev_hash` does not match `GENESIS` (at `seq = 1`) or the prior event's `event_hash`. |
 | `LEDGER_PAYLOAD_MISMATCH` | Stored payload is missing or `digest(payload) != payload_hash`. |
 | `LEDGER_HASH_MISMATCH` | Recomputed canonical `event_hash` does not match stored `event_hash`. |
-| `LEDGER_SIGNATURE_INVALID` | Ed25519 signature does not verify against `event_hash`. |
+| `LEDGER_SIGNATURE_INVALID` | `signer_key_id` is missing/unknown or Ed25519 signature verification fails. |
 
-## 5. Module Layout & Incremental PR Plan
+## 6. Module Layout & Incremental PR Plan
 
 - `models.py` — SQLAlchemy 2.0 ORM mappings for migration `0005` + re-exported `EventOutboxModel`.
 - `schemas.py` — Pydantic v2 DTOs (`LedgerEventEnvelope`, `ChainVerification`, `ChainFailure`, `TransactionRecord`, `SnapshotRecord`, `ReplayResult`, `Explanation`).
 - `interface.py` — Published `EvidenceService` `Protocol`.
-- `service.py` — Core hash-chain append and verification implementation.
+- `service.py` — Key bootstrap, hash-chain append, and verification implementation.
 - `api.py` — FastAPI router (to be implemented in PR #3).
 
 ### 5-PR Delivery Plan
 
-1. **PR #1 (G1 — Core Ledger):** Design note, models, interface, schemas, hash-chain `append_event()` and `verify()`, unit & tamper tests.
+1. **PR #1 (G1 — Core Ledger):** Design note, models, interface, schemas, persistent key bootstrap, hash-chain `append_event()` and `verify()`, unit/tamper/concurrency tests.
 2. **PR #2 (Event Schemas):** `schemas/events/*.json` and per-type schema validation in `common.events.emit()`.
 3. **PR #3 (Transactions, Outbox Relay & API):** Outbox relay worker, `transactions` lifecycle, snapshots API, and `/v1/evidence/*` + `/internal/v1/evidence/events` FastAPI routes.
 4. **PR #4 (Replay & Explanations):** Deterministic policy replay (`REPLAY_PERFORMED` / `REPLAY_DIVERGED`) and template-based explanation generation (`EXPLANATION_GENERATED`).
