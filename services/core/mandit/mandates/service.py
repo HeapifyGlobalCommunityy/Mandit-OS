@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 from sqlalchemy import select, text
@@ -11,8 +11,15 @@ from mandit.common.events import EventEmitter
 from mandit.grounding.interface import MerchantDirectory
 from mandit.identity.interface import active_user_jwk, agent_key_active
 
+from .matching import (
+    MandateState,
+    MandateStatus,
+    MatchResult,
+    ProposedAction,
+)
+from .matching import match as evaluate_match
 from .models import MandateRow
-from .schemas import Mandate, MandateError
+from .schemas import Constraints, Mandate, MandateError
 from .signing import digest, verify
 
 
@@ -25,6 +32,11 @@ class Caller:
 
 def user(caller: Caller) -> None:
     if caller.kind != "USER" or not caller.id:
+        raise MandateError("FORBIDDEN")
+
+
+def service_caller(caller: Caller) -> None:
+    if caller.kind != "SERVICE" or not caller.id:
         raise MandateError("FORBIDDEN")
 
 
@@ -45,10 +57,12 @@ class MandateRegistry:
         name: str,
         refs: dict[str, str],
         payload: dict[str, Any],
+        *,
+        transaction_id: str | None = None,
     ) -> None:
         await self.events.emit(
             session,
-            transaction_id=None,
+            transaction_id=transaction_id,
             event_type=name,
             producer="mandates",
             actor={"type": caller.kind, "id": caller.id},
@@ -270,3 +284,69 @@ class MandateRegistry:
                 "status": row.status,
                 "revoked_at": timestamp(row.revoked_at),
             }
+
+    async def match(
+        self,
+        mandate_id: str,
+        action: ProposedAction,
+        *,
+        caller: Caller | None = None,
+        transaction_id: str | None = None,
+        proposal_id: str | None = None,
+    ) -> MatchResult:
+        if caller is not None:
+            service_caller(caller)
+        if not mandate_id:
+            raise MandateError("NOT_FOUND")
+        actor = caller if caller is not None else Caller("SERVICE", "svc_mandates")
+        async with self.sessions.begin() as session:
+            row = await session.scalar(
+                select(MandateRow)
+                .where(MandateRow.mandate_id == mandate_id)
+                .order_by(MandateRow.version.desc())
+                .limit(1)
+            )
+            if row is None:
+                raise MandateError("NOT_FOUND")
+            totals = (
+                await session.execute(
+                    text(
+                        "SELECT COALESCE(sum(amount_minor),0), count(*) FROM mandate_spend "
+                        "WHERE mandate_id=:id AND status IN ('RESERVED','COMMITTED')"
+                    ),
+                    {"id": mandate_id},
+                )
+            ).one()
+            state = MandateState(
+                mandate_id=row.mandate_id,
+                version=row.version,
+                agent_id=row.agent_id,
+                agent_key_thumbprint=row.agent_key_thumbprint,
+                constraints=Constraints.model_validate(row.constraints),
+                not_before=row.not_before,
+                expires_at=row.expires_at,
+                status=cast(MandateStatus, row.status),
+            )
+            result = evaluate_match(
+                state,
+                action,
+                spent_minor=int(totals[0]),
+                txn_count=int(totals[1]),
+            )
+            refs = {"mandate_id": row.mandate_id}
+            if proposal_id is not None:
+                refs["proposal_id"] = proposal_id
+            await self.event(
+                session,
+                actor,
+                "MANDATE_MATCH_EVALUATED",
+                refs,
+                {
+                    "satisfied": result.satisfied,
+                    "violations": [v.code for v in result.violations],
+                    "signals": [s.code for s in result.signals],
+                    "matcher_version": result.matcher_version,
+                },
+                transaction_id=transaction_id,
+            )
+            return result

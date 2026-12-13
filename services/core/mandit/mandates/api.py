@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from ulid import ULID
 
-from .schemas import MandateError, Revocation
-from .service import Caller, MandateRegistry, user
+from .matching import ProposedAction
+from .schemas import MandateError, MatchRequest, Revocation
+from .service import Caller, MandateRegistry, service_caller, user
 
 router = APIRouter(prefix="/v1/mandates", tags=["mandates"])
 STATUS = {
@@ -141,5 +142,31 @@ async def revoke(
         except ValidationError:
             raise MandateError("MANDATE_MALFORMED") from None
         return await service.revoke(who, mandate_id, revocation.reason)
+
+    return await respond(request, caller, registry, action)
+
+
+@router.post("/{mandate_id}/match")
+async def match_action(
+    request: Request, mandate_id: str, caller: Auth, registry: Registry
+) -> JSONResponse:
+    async def action(who: Caller, service: MandateRegistry) -> dict[str, Any]:
+        service_caller(who)
+        try:
+            req = MatchRequest.model_validate(await body(request))
+        except ValidationError:
+            raise MandateError("MANDATE_MALFORMED") from None
+        header_txn = request.headers.get("mandit-transaction-id", "")
+        if header_txn and not re.fullmatch(r"txn_[A-Za-z0-9_-]{1,64}", header_txn):
+            raise MandateError("MANDATE_MALFORMED")
+        txn_id = req.transaction_id or (header_txn or None)
+        result = await service.match(
+            mandate_id,
+            ProposedAction.from_request(req),
+            caller=who,
+            transaction_id=txn_id,
+            proposal_id=req.proposal_id,
+        )
+        return result.to_dict()
 
     return await respond(request, caller, registry, action)
