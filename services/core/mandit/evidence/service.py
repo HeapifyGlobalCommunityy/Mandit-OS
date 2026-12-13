@@ -1,13 +1,16 @@
 """Core hash-chain append and verification service for the Evidence Ledger (Team 5).
 
-Implements PR #1 (Gate G1):
+Implements PR #1 (Gate G1) and PR #3:
 - Persistent Ed25519 key bootstrap from environment configuration (fail-closed)
 - Key-ID (`signer_key_id`) public-key resolution supporting key rotation
 - Canonical JCS + SHA-256 event hashing and Ed25519 signing/verification
 - Append-only ledger writes serialized via PostgreSQL pg_advisory_xact_lock
 - Full global-window and transaction-provenance verification detecting all 5 tamper codes
+- Transaction lifecycle (`open_transaction`, `close_transaction`), `chain()` queries,
+  and immutable JCS-hashed snapshots (`snapshot`, `load_snapshot`)
 """
 
+import copy
 import inspect
 import json
 import os
@@ -15,27 +18,38 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from ulid import ULID
 
-from mandit.common import hashing
+from mandit.common import events, hashing
 from mandit.common.crypto import (
     Ed25519Signer,
     b64url_decode,
     b64url_encode,
     decode_fixed_base64url,
 )
-from mandit.evidence.models import LedgerEventModel, LedgerPayloadModel, ensure_tz
+from mandit.evidence.models import (
+    LedgerEventModel,
+    LedgerPayloadModel,
+    SnapshotModel,
+    TransactionModel,
+    ensure_tz,
+)
 from mandit.evidence.schemas import (
     ChainFailure,
     ChainStatus,
     ChainVerification,
     LedgerEventEnvelope,
+    SnapshotRecord,
+    TransactionRecord,
+    TransactionStatus,
 )
+from mandit.identity.schemas import AgentContext
 
 GENESIS = "sha256:" + "0" * 64
 MANDIT_LEDGER_KEY_ID = "mandit-ledger-2026-11"
@@ -54,6 +68,49 @@ KeyResolver = (
 
 class LedgerConfigurationError(RuntimeError):
     """Raised when required ledger signing or verification key configuration is missing/invalid."""
+
+
+class EvidenceError(RuntimeError):
+    """Base error for Evidence Ledger domain and integrity failures."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+class TransactionNotFoundError(EvidenceError, LookupError):
+    """Raised when referencing an unknown transaction_id."""
+
+    def __init__(self, transaction_id: str) -> None:
+        super().__init__("TRANSACTION_NOT_FOUND", f"Transaction '{transaction_id}' not found")
+
+
+class TransactionConflictError(EvidenceError, ValueError):
+    """Raised on conflicting transaction or snapshot state transitions."""
+
+
+class SnapshotNotFoundError(EvidenceError, LookupError):
+    """Raised when loading an unknown snapshot_id."""
+
+    def __init__(self, snapshot_id: str) -> None:
+        super().__init__("SNAPSHOT_NOT_FOUND", f"Snapshot '{snapshot_id}' not found")
+
+
+class SnapshotIntegrityError(EvidenceError):
+    """Raised when a loaded snapshot's stored body fails JCS SHA-256 verification."""
+
+    def __init__(self, *, snapshot_id: str, expected: str, actual: str) -> None:
+        self.snapshot_id = snapshot_id
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            "SNAPSHOT_DIGEST_MISMATCH",
+            f"Snapshot '{snapshot_id}' digest mismatch: expected {expected}, got {actual}",
+        )
+
+
+class LedgerIntegrityError(EvidenceError):
+    """Raised when querying the ledger hits a missing payload or broken invariant."""
 
 
 def _validate_key_id(key_id: str, env_name: str) -> str:
@@ -762,3 +819,443 @@ class LedgerService:
             seq_range=seq_range,
             trusted_keys=self._trusted_keys,
         )
+
+    async def open_transaction(
+        self,
+        session: Any,
+        mandate_id: str,
+        agent: AgentContext,
+        *,
+        user_id: str,
+        transaction_id: str | None = None,
+        opened_at: datetime | None = None,
+    ) -> TransactionRecord:
+        """Create a transaction correlation root and emit `TRANSACTION_OPENED`."""
+        return await open_transaction(
+            session,
+            mandate_id,
+            agent,
+            user_id=user_id,
+            transaction_id=transaction_id,
+            opened_at=opened_at,
+        )
+
+    async def close_transaction(
+        self,
+        session: Any,
+        transaction_id: str,
+        status: TransactionStatus,
+        *,
+        final_outcome: str | None = None,
+        actor: dict[str, str] | None = None,
+        closed_at: datetime | None = None,
+    ) -> TransactionRecord:
+        """Close an open transaction and emit `TRANSACTION_CLOSED`."""
+        return await close_transaction(
+            session,
+            transaction_id,
+            status,
+            final_outcome=final_outcome,
+            actor=actor,
+            closed_at=closed_at,
+        )
+
+    async def chain(
+        self,
+        session: Any,
+        transaction_id: str,
+        *,
+        event_type: str | None = None,
+        seq_range: tuple[int, int] | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[LedgerEventEnvelope]:
+        """Return hydrated ledger events for a transaction ordered strictly by `seq ASC`."""
+        return await chain(
+            session,
+            transaction_id,
+            event_type=event_type,
+            seq_range=seq_range,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def snapshot(
+        self,
+        session: Any,
+        *,
+        transaction_id: str,
+        kind: str,
+        obj: dict[str, Any],
+        snapshot_id: str | None = None,
+        created_at: datetime | None = None,
+    ) -> SnapshotRecord:
+        """Persist an immutable JCS-hashed snapshot inside the caller's transaction."""
+        return await snapshot(
+            session,
+            transaction_id=transaction_id,
+            kind=kind,
+            obj=obj,
+            snapshot_id=snapshot_id,
+            created_at=created_at,
+        )
+
+    async def load_snapshot(
+        self,
+        session: Any,
+        snapshot_id: str,
+    ) -> SnapshotRecord:
+        """Load a snapshot and fail closed if missing or its digest fails verification."""
+        return await load_snapshot(session, snapshot_id)
+
+
+_CLOSED_TRANSACTION_STATUSES: frozenset[str] = frozenset({"PAID", "BLOCKED", "ABANDONED", "FAILED"})
+
+
+def _transaction_to_record(row: TransactionModel) -> TransactionRecord:
+    return TransactionRecord(
+        transaction_id=row.transaction_id,
+        mandate_id=row.mandate_id,
+        agent_id=row.agent_id,
+        user_id=row.user_id,
+        status=cast(TransactionStatus, row.status),
+        final_outcome=row.final_outcome,
+        opened_at=ensure_tz(row.opened_at) or row.opened_at,
+        closed_at=ensure_tz(row.closed_at) if row.closed_at is not None else None,
+    )
+
+
+def _snapshot_to_record(row: SnapshotModel) -> SnapshotRecord:
+    return SnapshotRecord(
+        snapshot_id=row.snapshot_id,
+        transaction_id=row.transaction_id,
+        kind=row.kind,
+        digest=row.digest,
+        body=dict(row.body),
+        created_at=ensure_tz(row.created_at) or row.created_at,
+    )
+
+
+async def open_transaction(
+    session: Any,
+    mandate_id: str,
+    agent: AgentContext,
+    *,
+    user_id: str,
+    transaction_id: str | None = None,
+    opened_at: datetime | None = None,
+) -> TransactionRecord:
+    """Create a `transactions` correlation root and emit `TRANSACTION_OPENED`."""
+    if not mandate_id or not mandate_id.strip():
+        raise ValueError("mandate_id must be a non-empty string")
+    if not user_id or not user_id.strip():
+        raise ValueError("user_id must be a non-empty string")
+    if transaction_id is not None and not transaction_id.strip():
+        raise ValueError("transaction_id must be a non-empty string when provided")
+
+    if transaction_id is not None:
+        existing_res = await _maybe_await(
+            session.execute(
+                select(TransactionModel)
+                .where(TransactionModel.transaction_id == transaction_id)
+                .execution_options(populate_existing=True)
+            )
+        )
+        existing = existing_res.scalar_one_or_none()
+        if existing is not None:
+            if (
+                existing.mandate_id != mandate_id
+                or existing.agent_id != agent.agent_id
+                or existing.user_id != user_id
+            ):
+                raise TransactionConflictError(
+                    "TRANSACTION_CONFLICT",
+                    f"Transaction '{transaction_id}' already exists with conflicting metadata",
+                )
+            return _transaction_to_record(existing)
+
+    resolved_txn_id = transaction_id or f"txn_{ULID()}"
+    resolved_opened_at = normalize_occurred_at(opened_at)
+
+    row = TransactionModel(
+        transaction_id=resolved_txn_id,
+        mandate_id=mandate_id,
+        agent_id=agent.agent_id,
+        user_id=user_id,
+        status="OPEN",
+        final_outcome=None,
+        opened_at=resolved_opened_at,
+        closed_at=None,
+    )
+    session.add(row)
+    await _maybe_await(session.flush())
+
+    await events.emit(
+        session,
+        transaction_id=resolved_txn_id,
+        event_type="TRANSACTION_OPENED",
+        producer="evidence",
+        actor={"type": "AGENT", "id": agent.agent_id},
+        refs={
+            "mandate_id": mandate_id,
+            "agent_id": agent.agent_id,
+            "user_id": user_id,
+        },
+        payload={"opened_at": format_occurred_at(resolved_opened_at)},
+    )
+
+    return _transaction_to_record(row)
+
+
+async def close_transaction(
+    session: Any,
+    transaction_id: str,
+    status: TransactionStatus,
+    *,
+    final_outcome: str | None = None,
+    actor: dict[str, str] | None = None,
+    closed_at: datetime | None = None,
+) -> TransactionRecord:
+    """Transition an open transaction to a terminal status and emit `TRANSACTION_CLOSED`."""
+    if status not in _CLOSED_TRANSACTION_STATUSES:
+        raise ValueError(
+            f"status must be one of {sorted(_CLOSED_TRANSACTION_STATUSES)}, got '{status}'"
+        )
+
+    res = await _maybe_await(
+        session.execute(
+            select(TransactionModel)
+            .where(TransactionModel.transaction_id == transaction_id)
+            .execution_options(populate_existing=True)
+        )
+    )
+    row = res.scalar_one_or_none()
+    if row is None:
+        raise TransactionNotFoundError(transaction_id)
+
+    if row.status != "OPEN":
+        if row.status == status and row.final_outcome == final_outcome:
+            return _transaction_to_record(row)
+        raise TransactionConflictError(
+            "TRANSACTION_ALREADY_CLOSED",
+            f"Transaction '{transaction_id}' is already closed with status '{row.status}'",
+        )
+
+    resolved_closed_at = normalize_occurred_at(closed_at)
+    row.status = status
+    row.final_outcome = final_outcome
+    row.closed_at = resolved_closed_at
+    await _maybe_await(session.flush())
+
+    await events.emit(
+        session,
+        transaction_id=row.transaction_id,
+        event_type="TRANSACTION_CLOSED",
+        producer="evidence",
+        actor=dict(actor) if actor is not None else {"type": "SERVICE", "id": "evidence"},
+        refs={"mandate_id": row.mandate_id},
+        payload={"status": status, "final_outcome": final_outcome},
+    )
+
+    return _transaction_to_record(row)
+
+
+async def chain(
+    session: Any,
+    transaction_id: str,
+    *,
+    event_type: str | None = None,
+    seq_range: tuple[int, int] | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[LedgerEventEnvelope]:
+    """Retrieve hydrated `LedgerEventEnvelope` records for a transaction ordered by `seq ASC`."""
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+    if limit is not None and limit < 0:
+        raise ValueError("limit must be non-negative")
+    if seq_range is not None and seq_range[0] > seq_range[1]:
+        raise ValueError("seq_range start must be <= end")
+
+    stmt = (
+        select(LedgerEventModel)
+        .where(LedgerEventModel.transaction_id == transaction_id)
+        .order_by(LedgerEventModel.seq.asc())
+        .execution_options(populate_existing=True)
+    )
+    if event_type is not None:
+        stmt = stmt.where(LedgerEventModel.event_type == event_type)
+    if seq_range is not None:
+        stmt = stmt.where(
+            LedgerEventModel.seq >= seq_range[0],
+            LedgerEventModel.seq <= seq_range[1],
+        )
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+
+    res = await _maybe_await(session.execute(stmt))
+    rows = list(res.scalars().all())
+    if not rows:
+        return []
+
+    payload_hashes = {row.payload_hash for row in rows}
+    payload_res = await _maybe_await(
+        session.execute(
+            select(LedgerPayloadModel)
+            .where(LedgerPayloadModel.payload_hash.in_(payload_hashes))
+            .execution_options(populate_existing=True)
+        )
+    )
+    payload_by_hash = {p.payload_hash: p for p in payload_res.scalars().all()}
+
+    envelopes: list[LedgerEventEnvelope] = []
+    for row in rows:
+        payload_row = payload_by_hash.get(row.payload_hash)
+        if payload_row is None:
+            raise LedgerIntegrityError(
+                "LEDGER_PAYLOAD_MISMATCH",
+                f"Referenced payload '{row.payload_hash}' missing for seq={row.seq}",
+            )
+        envelopes.append(
+            LedgerEventEnvelope(
+                event_id=row.event_id,
+                seq=int(row.seq),
+                transaction_id=row.transaction_id,
+                event_type=row.event_type,
+                schema_version=int(row.schema_version),
+                producer=row.producer,
+                actor=dict(row.actor),
+                refs=dict(row.refs),
+                payload=dict(payload_row.payload),
+                payload_hash=row.payload_hash,
+                prev_hash=row.prev_hash,
+                event_hash=row.event_hash,
+                signer_key_id=row.signer_key_id,
+                signature=row.signature,
+                occurred_at=ensure_tz(row.occurred_at) or row.occurred_at,
+            )
+        )
+    return envelopes
+
+
+async def snapshot(
+    session: Any,
+    *,
+    transaction_id: str,
+    kind: str,
+    obj: dict[str, Any],
+    snapshot_id: str | None = None,
+    created_at: datetime | None = None,
+) -> SnapshotRecord:
+    """Persist an immutable frozen input snapshot with canonical JCS SHA-256 digest."""
+    if not transaction_id or not transaction_id.strip():
+        raise ValueError("transaction_id must be a non-empty string")
+    if not kind or not kind.strip():
+        raise ValueError("kind must be a non-empty string")
+    if not isinstance(obj, dict):
+        raise ValueError("obj must be a JSON-serializable dict")
+    if snapshot_id is not None and not snapshot_id.strip():
+        raise ValueError("snapshot_id must be a non-empty string when provided")
+
+    content_digest = hashing.digest(obj)
+    frozen_body = copy.deepcopy(obj)
+
+    if snapshot_id is not None:
+        existing_res = await _maybe_await(
+            session.execute(
+                select(SnapshotModel)
+                .where(SnapshotModel.snapshot_id == snapshot_id)
+                .execution_options(populate_existing=True)
+            )
+        )
+        existing = existing_res.scalar_one_or_none()
+        if existing is not None:
+            if (
+                existing.transaction_id == transaction_id
+                and existing.kind == kind
+                and existing.digest == content_digest
+            ):
+                actual = hashing.digest(existing.body)
+                if actual != existing.digest:
+                    raise SnapshotIntegrityError(
+                        snapshot_id=existing.snapshot_id,
+                        expected=existing.digest,
+                        actual=actual,
+                    )
+                return _snapshot_to_record(existing)
+            raise TransactionConflictError(
+                "SNAPSHOT_CONFLICT",
+                f"Snapshot '{snapshot_id}' already exists with different content or metadata",
+            )
+
+    dup_res = await _maybe_await(
+        session.execute(
+            select(SnapshotModel)
+            .where(
+                SnapshotModel.transaction_id == transaction_id,
+                SnapshotModel.kind == kind,
+                SnapshotModel.digest == content_digest,
+            )
+            .order_by(SnapshotModel.created_at.asc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+    )
+    existing_dup = dup_res.scalar_one_or_none()
+    if existing_dup is not None:
+        actual = hashing.digest(existing_dup.body)
+        if actual != existing_dup.digest:
+            raise SnapshotIntegrityError(
+                snapshot_id=existing_dup.snapshot_id,
+                expected=existing_dup.digest,
+                actual=actual,
+            )
+        return _snapshot_to_record(existing_dup)
+
+    resolved_snapshot_id = snapshot_id or f"snap_{ULID()}"
+    resolved_created_at = normalize_occurred_at(created_at)
+
+    row = SnapshotModel(
+        snapshot_id=resolved_snapshot_id,
+        transaction_id=transaction_id,
+        kind=kind,
+        digest=content_digest,
+        body=frozen_body,
+        created_at=resolved_created_at,
+    )
+    session.add(row)
+    await _maybe_await(session.flush())
+
+    return _snapshot_to_record(row)
+
+
+async def load_snapshot(
+    session: Any,
+    snapshot_id: str,
+) -> SnapshotRecord:
+    """Load an immutable snapshot and fail closed if missing or digest verification fails."""
+    if not snapshot_id or not snapshot_id.strip():
+        raise ValueError("snapshot_id must be a non-empty string")
+
+    res = await _maybe_await(
+        session.execute(
+            select(SnapshotModel)
+            .where(SnapshotModel.snapshot_id == snapshot_id)
+            .execution_options(populate_existing=True)
+        )
+    )
+    row = res.scalar_one_or_none()
+    if row is None:
+        raise SnapshotNotFoundError(snapshot_id)
+
+    actual_digest = hashing.digest(row.body)
+    if actual_digest != row.digest:
+        raise SnapshotIntegrityError(
+            snapshot_id=row.snapshot_id,
+            expected=row.digest,
+            actual=actual_digest,
+        )
+
+    return _snapshot_to_record(row)

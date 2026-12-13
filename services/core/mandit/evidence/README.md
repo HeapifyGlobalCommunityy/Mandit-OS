@@ -24,15 +24,21 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 - Signing keys are **never** ephemerally generated as a fallback. `load_ledger_signer_from_env()` and `LedgerService.from_env()` load the persistent 32-byte Ed25519 seed from `MANDIT_LEDGER_SIGNING_KEY` (unpadded base64url) and `MANDIT_LEDGER_KEY_ID` (default `mandit-ledger-2026-11`), failing closed with `LedgerConfigurationError` if missing or malformed.
 - Verification resolves each event's Ed25519 public key by `signer_key_id` via `trusted_keys` (mapping or resolver callable) or `load_ledger_public_keys_from_env()` (`MANDIT_LEDGER_PUBLIC_KEYS` JSON map for rotation, `MANDIT_LEDGER_PUBLIC_KEY`, or the configured signing key), failing closed with `LEDGER_SIGNATURE_INVALID` for missing/unknown `signer_key_id`.
 
-## 4. Write Path & Hash Chain
+## 4. Write Path, Outbox Drainer & Hash Chain
 
-1. Producing modules call `mandit.common.events.emit(session, ...)` inside their own database transaction, inserting an `event_draft` row into `event_outbox`.
-2. The ledger append path (`append_event()`) acquires a PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`) to serialize sequence assignment across concurrent producers (no-op fallback on SQLite in unit tests).
-3. It reads the latest `(seq, event_hash)` from `ledger_events` (starting at `seq = 1`, `prev_hash = GENESIS = "sha256:" + "0" * 64`).
-4. It computes `payload_hash = digest(payload)` via RFC 8785 JCS + SHA-256, then computes `event_hash = digest(...)` over `{seq, prev_hash, event_id, transaction_id, event_type, schema_version, producer, actor, refs, payload_hash, occurred_at}` with `occurred_at` normalized to canonical UTC ISO-8601 (`...Z`).
-5. It signs `event_hash.encode("utf-8")` using the configured Ed25519 key, inserts into `ledger_payloads` idempotently (`ON CONFLICT DO NOTHING`), and inserts the new row into `ledger_events`.
+1. Producing modules call `mandit.common.events.emit(session, ...)` inside their own database transaction, inserting an `event_draft` row into `event_outbox` (`appended_at IS NULL`).
+2. `outbox.drain_batch()` / `outbox.drain_once()` (and stateful `OutboxDrainer.run()` with clean shutdown) queries unpublished rows ordered deterministically by `(created_at ASC, outbox_id ASC)` using PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` (with a safe fallback on SQLite) so concurrent workers process disjoint batches without contention.
+3. For each row, the drainer validates the draft structure, checks `ledger_events.event_id` idempotently (marking `appended_at` on already-appended duplicates without re-inserting), calls `append_event()` inside a per-row savepoint, and sets `appended_at` in the same transaction. Malformed/poison rows are logged, reported in `DrainResult.failures`, left unappended (`appended_at IS NULL`) rather than silently lost, and quarantined in `OutboxDrainer.poison_outbox_ids` so healthy rows are never blocked.
+4. `append_event()` acquires a PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`) to serialize sequence assignment across concurrent writers (no-op fallback on SQLite in unit tests).
+5. It reads the latest `(seq, event_hash)` from `ledger_events` (starting at `seq = 1`, `prev_hash = GENESIS = "sha256:" + "0" * 64`), computes `payload_hash = digest(payload)` via RFC 8785 JCS + SHA-256, computes `event_hash = digest(...)` over `{seq, prev_hash, event_id, transaction_id, event_type, schema_version, producer, actor, refs, payload_hash, occurred_at}` with `occurred_at` normalized to canonical UTC ISO-8601 (`...Z`), signs `event_hash.encode("utf-8")` with Ed25519, inserts into `ledger_payloads` idempotently (`ON CONFLICT DO NOTHING`), and inserts into `ledger_events`.
 
-## 5. Verification & Tamper Codes
+## 5. Transactions, `chain()`, and Immutable Snapshots
+
+- **Transaction lifecycle (`open_transaction`, `close_transaction`):** `open_transaction()` inserts the `transactions` correlation root (`txn_<ULID>`, status `OPEN`) using the caller-supplied `user_id` (enforcing module boundaries—never querying `mandates` directly), and emits `TRANSACTION_OPENED` idempotently when called with an existing `transaction_id`. `close_transaction()` transitions `OPEN` -> terminal status (`PAID`, `BLOCKED`, `ABANDONED`, `FAILED`) and emits `TRANSACTION_CLOSED` idempotently for matching terminal repeats while rejecting conflicting updates.
+- **Chain queries (`chain()`):** Retrieves events for a `transaction_id` strictly ordered by `seq ASC`, hydrated with `ledger_payloads`, supporting optional filtering by `event_type`, `seq_range`, `offset`, and `limit` (failing closed with `LedgerIntegrityError` if a payload row is missing).
+- **Immutable snapshots (`snapshot`, `load_snapshot`):** `snapshot()` canonicalizes the input object via JCS SHA-256 `digest()`, deduplicates identical `(transaction_id, kind, digest)` captures idempotently (verifying stored integrity first), and persists `SnapshotModel` (`snap_<ULID>`). `load_snapshot()` loads with `populate_existing=True`, recomputes `digest(body)`, and fails closed with `SnapshotNotFoundError` (`SNAPSHOT_NOT_FOUND`) or `SnapshotIntegrityError` (`SNAPSHOT_DIGEST_MISMATCH`) on tampering.
+
+## 6. Verification & Tamper Codes
 
 `verify(session, transaction_id=None, seq_range=None)` verifies chain continuity and cryptographic integrity, returning `ChainVerification` (`VERIFIED` or `TAMPERED`):
 
@@ -47,18 +53,19 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 | `LEDGER_HASH_MISMATCH` | Recomputed canonical `event_hash` does not match stored `event_hash`. |
 | `LEDGER_SIGNATURE_INVALID` | `signer_key_id` is missing/unknown or Ed25519 signature verification fails. |
 
-## 6. Module Layout & Incremental PR Plan
+## 7. Module Layout & Incremental PR Plan
 
 - `models.py` — SQLAlchemy 2.0 ORM mappings for migration `0005` + re-exported `EventOutboxModel`.
 - `schemas.py` — Pydantic v2 DTOs (`LedgerEventEnvelope`, `ChainVerification`, `ChainFailure`, `TransactionRecord`, `SnapshotRecord`, `ReplayResult`, `Explanation`).
 - `interface.py` — Published `EvidenceService` `Protocol`.
-- `service.py` — Key bootstrap, hash-chain append, and verification implementation.
-- `api.py` — FastAPI router (to be implemented in PR #3).
+- `service.py` — Key bootstrap, hash-chain append/verify, transaction lifecycle, `chain()` queries, and immutable snapshots.
+- `outbox.py` — Transactional `OutboxDrainer`, `drain_batch()`, and `drain_once()` relay worker (`FOR UPDATE SKIP LOCKED` + poison isolation).
+- `api.py` — FastAPI router (upcoming).
 
 ### 5-PR Delivery Plan
 
-1. **PR #1 (G1 — Core Ledger):** Design note, models, interface, schemas, persistent key bootstrap, hash-chain `append_event()` and `verify()`, unit/tamper/concurrency tests.
+1. **PR #1 (G1 — Core Ledger, Merged):** Design note, models, interface, schemas, persistent key bootstrap, hash-chain `append_event()` and `verify()`, unit/tamper/concurrency tests.
 2. **PR #2 (Event Schemas):** `schemas/events/*.json` and per-type schema validation in `common.events.emit()`.
-3. **PR #3 (Transactions, Outbox Relay & API):** Outbox relay worker, `transactions` lifecycle, snapshots API, and `/v1/evidence/*` + `/internal/v1/evidence/events` FastAPI routes.
-4. **PR #4 (Replay & Explanations):** Deterministic policy replay (`REPLAY_PERFORMED` / `REPLAY_DIVERGED`) and template-based explanation generation (`EXPLANATION_GENERATED`).
+3. **PR #3 (Transactions, Outbox Drainer & Snapshots — Current):** `OutboxDrainer` / `drain_once()`, `open_transaction()` / `close_transaction()`, `chain()`, and JCS-verified `snapshot()` / `load_snapshot()`.
+4. **PR #4 (API, Replay & Explanations):** FastAPI `/v1/evidence/*` + `/internal/v1/evidence/events` routes, deterministic policy replay (`REPLAY_PERFORMED` / `REPLAY_DIVERGED`), and template-based explanation generation (`EXPLANATION_GENERATED`).
 5. **PR #5 (Bundle Export & Offline Verifier):** `/v1/evidence/{transaction_id}/bundle` and standalone `tools/verify_bundle.py`.
