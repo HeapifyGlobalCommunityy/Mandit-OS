@@ -19,8 +19,9 @@ Status, checklist and how other teams use this module: see docs/guides/safety-sc
 | `api.py`, `service.py` | `POST /v1/safety/site-scan`, `GET /v1/safety/domain-info`, `X-Mandit-Ablation`, wiring |
 
 Implemented signals: `DOMAIN_NOT_IN_REGISTRY`, `DOMAIN_LOOKALIKE`, `DOMAIN_NEW`, `DOMAIN_REPUTATION_BAD`,
-`TLS_INVALID`, `NO_TLS`, `CHECKOUT_PAYEE_MISMATCH`, `EXTERNAL_PAYMENT_IFRAME`.
-`SUSPICIOUS_SCRIPT` and `DRIP_PRICING` need the Playwright worker and are disabled in the config.
+`TLS_INVALID`, `NO_TLS`, `CHECKOUT_PAYEE_MISMATCH`, `EXTERNAL_PAYMENT_IFRAME`, `SUSPICIOUS_SCRIPT`,
+`DRIP_PRICING`. The last two fire only from caller observations: browser-fetch script changes, and
+`pricing` (page price plus the verified checkout snapshot, `site_scan/pricing.py`).
 
 Decisions:
 
@@ -131,6 +132,6 @@ Add an example by dropping an HTML file in `fixtures/site_scan/pages/` and a cas
 
 `InspectRequest.rendered` (`BrowserObservations`) comes from the gateway's browser fetcher:
 `hidden_marker` replaces the static CSS guesses with computed visibility, and `script_changes`
-raise `SUSPICIOUS_SCRIPT` (config `site-scan-1.1.0`). Static fetches pass nothing, so their scores
+raise `SUSPICIOUS_SCRIPT` (since config `site-scan-1.1.0`; current `1.2.0`). Static fetches pass nothing, so their scores
 match 1.0.0.
 
