@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "challenge": {
+      "type": "string",
+      "minLength": 1
+    },
+    "key_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "challenge",
+    "key_id"
+  ],
+  "title": "CONFIRMATION_REJECTED",
+  "type": "object"
+}

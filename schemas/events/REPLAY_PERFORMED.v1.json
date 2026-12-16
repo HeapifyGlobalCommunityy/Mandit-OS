@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "policy_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "match": {
+      "type": "boolean",
+      "const": true
+    }
+  },
+  "required": [
+    "policy_version",
+    "match"
+  ],
+  "title": "REPLAY_PERFORMED",
+  "type": "object"
+}

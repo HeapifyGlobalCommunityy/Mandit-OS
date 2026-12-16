@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tool_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "args_hash": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "latency_ms": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "tool_name",
+    "args_hash",
+    "latency_ms"
+  ],
+  "title": "TOOL_CALL_RECEIVED",
+  "type": "object"
+}

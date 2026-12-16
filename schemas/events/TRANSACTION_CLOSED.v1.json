@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "PAID",
+        "BLOCKED",
+        "ABANDONED",
+        "FAILED"
+      ]
+    },
+    "final_outcome": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "final_outcome"
+  ],
+  "title": "TRANSACTION_CLOSED",
+  "type": "object"
+}

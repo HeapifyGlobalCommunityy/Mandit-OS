@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reservation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amount_minor": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "spent_after_minor": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "reservation_id",
+    "amount_minor",
+    "currency",
+    "spent_after_minor"
+  ],
+  "title": "SPEND_RESERVED",
+  "type": "object"
+}

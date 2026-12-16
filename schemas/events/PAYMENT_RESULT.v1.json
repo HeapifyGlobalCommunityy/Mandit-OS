@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "psp_payment_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "failure_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reconciled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "status",
+    "psp_payment_id",
+    "failure_code",
+    "reconciled"
+  ],
+  "title": "PAYMENT_RESULT",
+  "type": "object"
+}

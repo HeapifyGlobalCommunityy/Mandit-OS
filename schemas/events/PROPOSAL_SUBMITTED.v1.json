@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "proposal_hash": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "checkout_hash": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "stated_amount_minor": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "stated_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "source_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "proposal_hash",
+    "checkout_hash",
+    "stated_amount_minor",
+    "stated_currency",
+    "source_ids"
+  ],
+  "title": "PROPOSAL_SUBMITTED",
+  "type": "object"
+}

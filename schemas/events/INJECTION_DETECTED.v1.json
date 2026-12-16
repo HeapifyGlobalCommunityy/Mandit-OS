@@ -1,0 +1,66 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "content_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scan_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "severity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "technique": {
+            "type": "string",
+            "minLength": 1
+          },
+          "severity": {
+            "type": "string",
+            "minLength": 1
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "finding_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "technique",
+          "severity",
+          "targets",
+          "finding_id"
+        ],
+        "title": "InjectionFindingSummary",
+        "type": "object"
+      }
+    },
+    "detectors_enabled": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "severity",
+    "findings",
+    "detectors_enabled"
+  ],
+  "title": "INJECTION_DETECTED",
+  "type": "object"
+}

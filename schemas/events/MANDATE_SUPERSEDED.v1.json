@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "old_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "new_version": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "old_version",
+    "new_version"
+  ],
+  "title": "MANDATE_SUPERSEDED",
+  "type": "object"
+}

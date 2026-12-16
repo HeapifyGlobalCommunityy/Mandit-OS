@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "content_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tool_call_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_url": {
+      "type": "string",
+      "minLength": 1
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "content_hash": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "classification": {
+      "type": "string",
+      "minLength": 1
+    },
+    "fetched_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|\\+00:00)$"
+    }
+  },
+  "required": [
+    "source_type",
+    "source_url",
+    "domain",
+    "content_hash",
+    "classification",
+    "fetched_at"
+  ],
+  "title": "CONTENT_SEEN",
+  "type": "object"
+}
