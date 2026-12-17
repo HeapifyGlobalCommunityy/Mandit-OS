@@ -38,7 +38,12 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 - **Chain queries (`chain()`):** Retrieves events for a `transaction_id` strictly ordered by `seq ASC`, hydrated with `ledger_payloads`, supporting optional filtering by `event_type`, `seq_range`, `offset`, and `limit` (failing closed with `LedgerIntegrityError` if a payload row is missing).
 - **Immutable snapshots (`snapshot`, `load_snapshot`):** `snapshot()` canonicalizes the input object via JCS SHA-256 `digest()`, deduplicates identical `(transaction_id, kind, digest)` captures idempotently (verifying stored integrity first), and persists `SnapshotModel` (`snap_<ULID>`). `load_snapshot()` loads with `populate_existing=True`, recomputes `digest(body)`, and fails closed with `SnapshotNotFoundError` (`SNAPSHOT_NOT_FOUND`) or `SnapshotIntegrityError` (`SNAPSHOT_DIGEST_MISMATCH`) on tampering.
 
-## 6. Verification & Tamper Codes
+## 6. Deterministic Replay (`replay()`) & Explanations (`explain()`)
+
+- **Deterministic Replay (`replay.py`):** Implements `INV-11` strictly from recorded `DECISION_MADE` ledger events and verified `decision_inputs` snapshots loaded via `load_snapshot()`. Reconstructs `FrozenDecisionInputs`, asserts `snap.digest == payload.inputs_hash`, looks up the pinned `policy_version` (failing closed with `PolicyVersionUnavailableError` / `POLICY_VERSION_UNAVAILABLE` if unknown), runs pure `decide()` with zero I/O or wall-clock access, compares `outcome`, `stage`, `rules_fired`, reason codes, and `trust_score`, persists a `ReplayModel` row (`rpl_<ULID>`), and emits `REPLAY_PERFORMED` (`match: true`) on match or `REPLAY_DIVERGED` with structured `diff` on mismatch.
+- **Template-Driven Explanations (`explain.py` & `templates/explain-1.0.0.yaml`):** Implements `INV-10` deterministically without LLMs. Formats integer minor-unit amounts (`format_minor`), cites causal ledger `event_id`s / `seq`s, redacts credentials/tokens/emails/PII via `sanitize_text()`, never echoes untrusted agent `rationale_untrusted` or `summary` fields, maps every `REFERENCE.md` Appendix B code cleanly with a safe fallback template for unknown codes, appends `"No payment token was issued."` for un-tokenized blocks, and emits `EXPLANATION_GENERATED` when a `decision_id` exists.
+
+## 7. Verification & Tamper Codes
 
 `verify(session, transaction_id=None, seq_range=None)` verifies chain continuity and cryptographic integrity, returning `ChainVerification` (`VERIFIED` or `TAMPERED`):
 
@@ -53,19 +58,21 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 | `LEDGER_HASH_MISMATCH` | Recomputed canonical `event_hash` does not match stored `event_hash`. |
 | `LEDGER_SIGNATURE_INVALID` | `signer_key_id` is missing/unknown or Ed25519 signature verification fails. |
 
-## 7. Module Layout & Incremental PR Plan
+## 8. Module Layout & Incremental PR Plan
 
 - `models.py` — SQLAlchemy 2.0 ORM mappings for migration `0005` + re-exported `EventOutboxModel`.
 - `schemas.py` — Pydantic v2 DTOs (`LedgerEventEnvelope`, `ChainVerification`, `ChainFailure`, `TransactionRecord`, `SnapshotRecord`, `ReplayResult`, `Explanation`).
 - `interface.py` — Published `EvidenceService` `Protocol`.
-- `service.py` — Key bootstrap, hash-chain append/verify, transaction lifecycle, `chain()` queries, and immutable snapshots.
+- `service.py` — Key bootstrap, hash-chain append/verify, transaction lifecycle, `chain()` queries, immutable snapshots, and `LedgerService` facade.
 - `outbox.py` — Transactional `OutboxDrainer`, `drain_batch()`, and `drain_once()` relay worker (`FOR UPDATE SKIP LOCKED` + poison isolation).
+- `replay.py` — Deterministic policy decision replay (`replay()`, `ReplayModel` persistence, `REPLAY_PERFORMED` / `REPLAY_DIVERGED` emission).
+- `explain.py` & `templates/explain-1.0.0.yaml` — Template-based redacted explanation generator (`explain()`, `EXPLANATION_GENERATED` emission).
 - `api.py` — FastAPI router (upcoming).
 
 ### 5-PR Delivery Plan
 
 1. **PR #1 (G1 — Core Ledger, Merged):** Design note, models, interface, schemas, persistent key bootstrap, hash-chain `append_event()` and `verify()`, unit/tamper/concurrency tests.
 2. **PR #2 (Event Schemas):** `schemas/events/*.json` and per-type schema validation in `common.events.emit()`.
-3. **PR #3 (Transactions, Outbox Drainer & Snapshots — Current):** `OutboxDrainer` / `drain_once()`, `open_transaction()` / `close_transaction()`, `chain()`, and JCS-verified `snapshot()` / `load_snapshot()`.
-4. **PR #4 (API, Replay & Explanations):** FastAPI `/v1/evidence/*` + `/internal/v1/evidence/events` routes, deterministic policy replay (`REPLAY_PERFORMED` / `REPLAY_DIVERGED`), and template-based explanation generation (`EXPLANATION_GENERATED`).
-5. **PR #5 (Bundle Export & Offline Verifier):** `/v1/evidence/{transaction_id}/bundle` and standalone `tools/verify_bundle.py`.
+3. **PR #3 (Transactions, Outbox Drainer & Snapshots):** `OutboxDrainer` / `drain_once()`, `open_transaction()` / `close_transaction()`, `chain()`, and JCS-verified `snapshot()` / `load_snapshot()`.
+4. **PR #4 (Replay & Explanations — Current):** Deterministic policy replay (`replay()`, `REPLAY_PERFORMED` / `REPLAY_DIVERGED`) and template-based redacted explanation generation (`explain()`, `EXPLANATION_GENERATED`).
+5. **PR #5 (API, Bundle Export & Offline Verifier):** FastAPI `/v1/evidence/*` + `/internal/v1/evidence/events`, `/v1/evidence/{transaction_id}/bundle`, and standalone `tools/verify_bundle.py`.

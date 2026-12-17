@@ -44,7 +44,9 @@ from mandit.evidence.schemas import (
     ChainFailure,
     ChainStatus,
     ChainVerification,
+    Explanation,
     LedgerEventEnvelope,
+    ReplayResult,
     SnapshotRecord,
     TransactionRecord,
     TransactionStatus,
@@ -907,6 +909,50 @@ class LedgerService:
     ) -> SnapshotRecord:
         """Load a snapshot and fail closed if missing or its digest fails verification."""
         return await load_snapshot(session, snapshot_id)
+
+    async def replay(
+        self,
+        session: Any,
+        transaction_id: str,
+        *,
+        decision_id: str | None = None,
+        evaluator: Any = None,
+        policy_registry: Mapping[str, Any] | None = None,
+        actor: dict[str, str] | None = None,
+        emit_events: bool = True,
+    ) -> ReplayResult:
+        """Deterministically replay stored policy decision(s) for a transaction (`INV-11`)."""
+        from mandit.evidence.replay import replay as _replay
+
+        return await _replay(
+            session,
+            transaction_id,
+            decision_id=decision_id,
+            evaluator=evaluator,
+            policy_registry=policy_registry,
+            actor=actor,
+            emit_events=emit_events,
+        )
+
+    async def explain(
+        self,
+        session: Any,
+        transaction_id: str,
+        *,
+        template_version: str = "explain-1.0.0",
+        emit_event: bool = True,
+        actor: dict[str, str] | None = None,
+    ) -> Explanation:
+        """Generate a deterministic, template-driven explanation from ledger evidence (`INV-10`)."""
+        from mandit.evidence.explain import explain as _explain
+
+        return await _explain(
+            session,
+            transaction_id,
+            template_version=template_version,
+            emit_event=emit_event,
+            actor=actor,
+        )
 
 
 _CLOSED_TRANSACTION_STATUSES: frozenset[str] = frozenset({"PAID", "BLOCKED", "ABANDONED", "FAILED"})
