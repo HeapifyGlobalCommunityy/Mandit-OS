@@ -11,6 +11,7 @@ import uvicorn
 from dotenv import find_dotenv, load_dotenv
 from fastapi import FastAPI
 
+from mandit.evidence import api as evidence_api
 from mandit.gateway import api as gateway_api
 from mandit.grounding import api as grounding_api
 from mandit.mandates import api as mandates_api
@@ -22,6 +23,7 @@ app.include_router(safety_api.router)
 app.include_router(safety_api.content_router)
 app.include_router(grounding_api.router)
 app.include_router(mandates_api.router)
+app.include_router(evidence_api.router)
 
 if __name__ == "__main__":
     load_dotenv(find_dotenv(usecwd=True))
