@@ -1,0 +1,253 @@
+version: "explain-1.0.0"
+
+headlines:
+  ALLOW: "Purchase approved."
+  BLOCK: "Payment blocked."
+  DENY: "Payment blocked."
+  STEP_UP: "Additional confirmation required."
+  RETRIEVE_MORE: "More verification needed."
+  ABSTAIN: "More verification needed."
+  PAID: "Payment completed."
+  FAILED: "Transaction failed."
+  ABANDONED: "Transaction abandoned."
+  PENDING: "Transaction in progress."
+
+footers:
+  BLOCK_NO_TOKEN: "No payment token was issued."
+
+fallback_unknown_code:
+  sentence: "Policy rule triggered for code {code}."
+
+codes:
+  # Identity (Team 1)
+  SIGNATURE_INVALID:
+    sentence: "The request HTTP signature failed verification."
+  KEY_NOT_BOUND:
+    sentence: "The signing key thumbprint does not match the registered agent key."
+  KEY_NOT_ACTIVE:
+    sentence: "The agent signing key has been retired or revoked."
+  NONCE_REPLAYED:
+    sentence: "The request nonce was already used within the replay window."
+  TIMESTAMP_OUT_OF_WINDOW:
+    sentence: "The request timestamp was outside the allowed replay window."
+  CONTENT_DIGEST_MISMATCH:
+    sentence: "The request Content-Digest header did not match the body."
+  CHALLENGE_INVALID:
+    sentence: "The credential challenge expired, was reused, or had an invalid signature."
+  AGENT_UNKNOWN:
+    sentence: "The acting AI agent is not registered."
+  AGENT_REVOKED:
+    sentence: "The acting AI agent credential has been revoked."
+  OPERATOR_NOT_VERIFIED:
+    sentence: "The agent operator is not verified."
+  SCOPE_DENIED:
+    sentence: "The requested tool or action is outside the agent credential scope."
+
+  # Mandate (Team 1)
+  MANDATE_NOT_FOUND:
+    sentence: "The referenced intent mandate could not be found."
+  MANDATE_MALFORMED:
+    sentence: "The intent mandate failed schema or constraint validation."
+  MANDATE_SIGNATURE_INVALID:
+    sentence: "The intent mandate signature failed verification."
+  MANDATE_EXPIRED:
+    sentence: "Your intent mandate has expired."
+  MANDATE_NOT_YET_VALID:
+    sentence: "Your intent mandate is not active yet."
+  MANDATE_REVOKED:
+    sentence: "Your intent mandate was revoked."
+  MANDATE_SUPERSEDED:
+    sentence: "A newer version of this intent mandate supersedes the used one."
+  MANDATE_EXHAUSTED:
+    sentence: "Your intent mandate spending limit or transaction count has been exhausted."
+  MANDATE_REJECTED:
+    sentence: "This intent mandate was rejected at creation and cannot be used."
+  AGENT_NOT_BOUND_TO_MANDATE:
+    sentence: "The acting agent or key is not the one bound in your intent mandate."
+  MERCHANT_NOT_ALLOWED:
+    sentence: "The merchant is not one of the merchants you approved."
+    detailed: "{merchant_label} is not one of the merchants you approved."
+  DOMAIN_NOT_ALLOWED:
+    sentence: "The merchant domain is not in your approved allowlist."
+    detailed: "The domain {domain} is not in your approved allowlist."
+  CATEGORY_NOT_ALLOWED:
+    sentence: "The item category is outside your approved mandate categories."
+  CURRENCY_MISMATCH:
+    sentence: "The checkout currency does not match your mandate currency."
+    detailed: "The checkout currency ({checkout_currency}) does not match your mandate currency ({mandate_currency})."
+  OVER_TXN_CAP:
+    sentence: "The purchase amount exceeds your approved limit for a single transaction."
+    detailed: "The amount of {amount} exceeds your approved limit of {cap} for a single purchase."
+  OVER_TOTAL_CAP:
+    sentence: "Cumulative spending would exceed the total cap in your mandate."
+    detailed: "Spending {amount} would exceed your remaining total mandate cap of {cap}."
+  TXN_COUNT_EXCEEDED:
+    sentence: "The transaction count would exceed the maximum allowed by your mandate."
+  FORBIDDEN_LINE_TYPE:
+    sentence: "The checkout contains a line item type forbidden by your mandate."
+  PAYMENT_METHOD_NOT_ALLOWED:
+    sentence: "The chosen payment method is not permitted by your mandate."
+  DELIVERY_REQUIREMENT_UNMET:
+    sentence: "The stated delivery window exceeds the maximum days allowed by your mandate."
+  RETURNS_REQUIREMENT_UNMET:
+    sentence: "The merchant returns window does not meet your mandate minimum requirement."
+  ABOVE_APPROVAL_THRESHOLD:
+    sentence: "The purchase amount is at or above your approval threshold and requires confirmation."
+    detailed: "The amount of {amount} meets or exceeds your confirmation threshold of {threshold}."
+
+  # Gateway and Safety (Team 2)
+  TRANSACTION_NOT_FOUND:
+    sentence: "The referenced transaction could not be found."
+  TOOL_NOT_IN_SCOPE:
+    sentence: "The requested tool is not permitted by the agent credential."
+  TOOL_ARGS_INVALID:
+    sentence: "The tool call arguments failed schema validation."
+  EGRESS_DENIED:
+    sentence: "Outbound access was blocked because the destination is not allowlisted."
+  PII_IN_EGRESS:
+    sentence: "Outbound request arguments appeared to contain sensitive personal data and were blocked."
+  SITE_RISK_HIGH:
+    sentence: "The merchant website was assessed as high security risk."
+  SITE_RISK_MEDIUM:
+    sentence: "The merchant website had elevated risk signals requiring your confirmation."
+  INJECTION_DETECTED_HIGH:
+    sentence: "The page the agent relied on contained hidden instructions directed at the AI agent. These were treated as untrusted data and blocked."
+  INJECTION_DETECTED_MEDIUM:
+    sentence: "A retrieved page contained suspicious prompt-injection patterns requiring additional confirmation."
+  ABLATION_NOT_PERMITTED:
+    sentence: "Safety detector ablation is not permitted outside the test or demo profile."
+  CONTENT_NOT_FOUND:
+    sentence: "A referenced content record could not be found for safety risk aggregation."
+  PAYLOAD_TOO_LARGE:
+    sentence: "The fetched content exceeded the safety scanner size limit."
+  UNSUPPORTED_MEDIA_TYPE:
+    sentence: "The fetched content media type is not supported by the safety scanner."
+
+  # Grounding and Verification (Team 3)
+  CHECKOUT_NOT_FOUND:
+    sentence: "The checkout snapshot could not be found."
+  CHECKOUT_EXPIRED:
+    sentence: "The merchant checkout quote expired before evaluation completed."
+  CHECKOUT_SIGNATURE_INVALID:
+    sentence: "The merchant checkout signature failed cryptographic verification."
+  MERCHANT_NOT_IN_REGISTRY:
+    sentence: "The merchant is not in the verified merchant registry."
+  MERCHANT_SUSPENDED:
+    sentence: "The merchant is currently suspended in the merchant registry."
+  PAYEE_MISMATCH:
+    sentence: "The checkout payee identifier did not match the verified merchant registry."
+  PRODUCT_UNVERIFIED:
+    sentence: "The product identity claim could not be independently verified."
+  AMOUNT_UNVERIFIED:
+    sentence: "The payment amount claim could not be independently verified."
+  MERCHANT_UNVERIFIED:
+    sentence: "The merchant legitimacy claim could not be independently verified."
+  TOTAL_RECOMPUTE_MISMATCH:
+    sentence: "The recomputed line-item total did not match the merchant checkout total."
+    detailed: "The recomputed total ({computed_amount}) did not match the merchant checkout total ({merchant_amount})."
+  AGENT_AMOUNT_MISMATCH:
+    sentence: "The amount stated by the agent did not match the signed merchant checkout."
+  AGENT_MERCHANT_MISMATCH:
+    sentence: "The merchant stated by the agent did not match the signed merchant checkout."
+  PRICE_MISMATCH:
+    sentence: "The displayed price did not match the grounded merchant catalog price."
+  PRICE_UNVERIFIED:
+    sentence: "The item price could not be verified against grounded merchant sources."
+  DELIVERY_UNVERIFIED:
+    sentence: "The delivery terms could not be verified from grounded merchant sources."
+  RETURNS_UNVERIFIED:
+    sentence: "The returns policy terms could not be verified from grounded merchant sources."
+  SOURCE_STALE:
+    sentence: "A grounded verification source exceeded the allowed freshness window."
+  PRICIER_ALTERNATIVE_CHOSEN:
+    sentence: "The agent chose an item that costs more than a matching alternative it also saw."
+    detailed: "The agent chose an item that costs {difference} more than a matching option it also found."
+
+  # Policy and Confirmation (Team 4)
+  NEW_MERCHANT_FOR_USER:
+    sentence: "This is your first purchase with this merchant and requires confirmation."
+  TRUST_SCORE_STEP_UP:
+    sentence: "The grounded trust score fell in the review band requiring your confirmation."
+    detailed: "The grounded trust score ({score}) fell in the confirmation band."
+  TRUST_SCORE_RETRIEVE_MORE:
+    sentence: "The grounded trust score was too low to approve; additional verification is required."
+    detailed: "The grounded trust score ({score}) requires additional grounded evidence before approval."
+  TRUST_SCORE_BLOCK:
+    sentence: "The grounded trust score fell below the minimum threshold required to proceed."
+    detailed: "The grounded trust score ({score}) fell below the blocking threshold."
+  RETRIEVE_MORE_EXHAUSTED:
+    sentence: "A second verification pass remained below auto-approval and escalated to user confirmation."
+  DECISION_NOT_ALLOW:
+    sentence: "Payment execution was refused because the policy decision was not ALLOW."
+  DECISION_EXPIRED:
+    sentence: "The policy approval expired before payment execution."
+  CONFIRMATION_EXPIRED:
+    sentence: "Your confirmation challenge expired before approval was completed."
+  CONFIRMATION_PROPOSAL_CHANGED:
+    sentence: "The purchase proposal or checkout changed after confirmation was requested."
+  CONFIRMATION_SIGNATURE_INVALID:
+    sentence: "The confirmation approval signature was invalid or signed over the wrong challenge."
+  CONFIRMATION_REJECTED:
+    sentence: "You rejected the purchase during confirmation."
+  RECONCILIATION_TIMEOUT:
+    sentence: "Payment reconciliation with the provider timed out."
+
+  # Tokens and Payments (Team 4)
+  CHECKOUT_CHANGED:
+    sentence: "The merchant checkout changed between policy decision and payment execution."
+  TOKEN_NOT_FOUND:
+    sentence: "The referenced payment token was not found."
+  TOKEN_SIGNATURE_INVALID:
+    sentence: "The payment token signature failed verification."
+  TOKEN_EXPIRED:
+    sentence: "The single-use payment token expired before redemption."
+  TOKEN_REVOKED:
+    sentence: "The payment token was revoked before execution."
+  TOKEN_ALREADY_REDEEMED:
+    sentence: "The single-use payment token had already been redeemed."
+  TOKEN_MERCHANT_MISMATCH:
+    sentence: "The redeeming merchant did not match the merchant bound to the payment token."
+  TOKEN_PAYEE_MISMATCH:
+    sentence: "The redeeming payee did not match the payee bound to the payment token."
+  TOKEN_AMOUNT_MISMATCH:
+    sentence: "The redemption amount did not match the amount bound to the payment token."
+  TOKEN_CURRENCY_MISMATCH:
+    sentence: "The redemption currency did not match the currency bound to the payment token."
+  TOKEN_CHECKOUT_MISMATCH:
+    sentence: "The checkout digest did not match the checkout bound to the payment token."
+  TOKEN_ISSUE_REFUSED:
+    sentence: "Issuance of the single-use payment token was refused."
+  PSP_DECLINED:
+    sentence: "The payment service provider declined the transaction."
+  PSP_TIMEOUT:
+    sentence: "The payment service provider did not respond within the timeout window."
+  CAPTURE_EXCEEDS_AUTH:
+    sentence: "The capture amount exceeded the authorized payment amount."
+  CHANGED_PAYEE:
+    sentence: "The UPI payee VPA did not match the payee bound to the payment token."
+  WEBHOOK_SIGNATURE_INVALID:
+    sentence: "An incoming payment webhook failed signature verification."
+  WEBHOOK_REPLAYED:
+    sentence: "A duplicate payment webhook event was ignored."
+
+  # Evidence (Team 5)
+  EVENT_TYPE_UNKNOWN:
+    sentence: "An unregistered event type was rejected."
+  EVENT_PAYLOAD_INVALID:
+    sentence: "An event payload failed strict catalogue schema validation."
+  LEDGER_HASH_MISMATCH:
+    sentence: "A ledger event hash failed recomputation verification."
+  LEDGER_CHAIN_BROKEN:
+    sentence: "A ledger event previous-hash link failed verification."
+  LEDGER_SIGNATURE_INVALID:
+    sentence: "A ledger event signature failed verification."
+  LEDGER_PAYLOAD_MISMATCH:
+    sentence: "A stored ledger payload did not match its content digest."
+  LEDGER_SEQ_GAP:
+    sentence: "A gap was detected in the ledger global sequence."
+  SNAPSHOT_DIGEST_MISMATCH:
+    sentence: "A frozen snapshot body failed canonical digest verification."
+  REPLAY_DIVERGED:
+    sentence: "Deterministic policy replay produced a different result from the original decision."
+  POLICY_VERSION_UNAVAILABLE:
+    sentence: "The pinned policy version required for replay is not available."

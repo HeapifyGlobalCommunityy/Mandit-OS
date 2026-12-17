@@ -142,8 +142,18 @@ def test_drain_batch_preserves_order_hashes_and_idempotency() -> None:
                 event_type="DECISION_MADE",
                 producer="policy",
                 actor={"type": "SERVICE", "id": "policy"},
-                refs={"decision_id": "dec_1"},
-                payload={"outcome": "ALLOW"},
+                refs={"decision_id": "dec_1", "proposal_id": "prop_1", "mandate_id": "man_1"},
+                payload={
+                    "attempt": 1,
+                    "outcome": "ALLOW",
+                    "stage": "TRUST_SCORE",
+                    "rules_fired": [],
+                    "trust_score": 0.95,
+                    "policy_version": "policy-1.0.0",
+                    "trust_model_version": "trust-1.0.0",
+                    "inputs_hash": "sha256:" + "a" * 64,
+                    "inputs_snapshot_id": "snap_1",
+                },
             )
         )
         eid3 = _run(
@@ -224,8 +234,16 @@ def test_drain_batch_pagination_and_intra_batch_duplicate() -> None:
                     event_type="CLAIM_VERIFIED",
                     producer="grounding",
                     actor={"type": "SERVICE", "id": "grounding"},
-                    refs={"claim_id": f"clm_{i}"},
-                    payload={"idx": i},
+                    refs={"claim_id": f"clm_{i}", "proposal_id": "prop_page"},
+                    payload={
+                        "claim_type": "PRODUCT_TITLE",
+                        "criticality": "CRITICAL",
+                        "status": "VERIFIED",
+                        "method": "REGEX",
+                        "source_type": "MERCHANT_API",
+                        "source_hash": "sha256:" + f"{i:064x}",
+                        "confidence": 0.95,
+                    },
                 )
             )
         session.commit()
@@ -497,8 +515,22 @@ def test_transaction_lifecycle_chain_and_idempotency() -> None:
                 event_type="DECISION_MADE",
                 producer="policy",
                 actor={"type": "SERVICE", "id": "policy"},
-                refs={"decision_id": "dec_01TXN"},
-                payload={"outcome": "ALLOW"},
+                refs={
+                    "decision_id": "dec_01TXN",
+                    "proposal_id": "prop_01TXN",
+                    "mandate_id": "man_01TXN0000000000000000001",
+                },
+                payload={
+                    "attempt": 1,
+                    "outcome": "ALLOW",
+                    "stage": "TRUST_SCORE",
+                    "rules_fired": [],
+                    "trust_score": 0.95,
+                    "policy_version": "policy-1.0.0",
+                    "trust_model_version": "trust-1.0.0",
+                    "inputs_hash": "sha256:" + "b" * 64,
+                    "inputs_snapshot_id": "snap_01TXN",
+                },
             )
         )
 
@@ -917,8 +949,16 @@ def test_postgres_concurrent_outbox_drainers() -> None:
                         event_type="CLAIM_VERIFIED",
                         producer="grounding",
                         actor={"type": "SERVICE", "id": "grounding"},
-                        refs={"claim_id": f"clm_{idx:03d}"},
-                        payload={"idx": idx, "verified": True},
+                        refs={"claim_id": f"clm_{idx:03d}", "proposal_id": "prop_pg"},
+                        payload={
+                            "claim_type": "PRODUCT_TITLE",
+                            "criticality": "CRITICAL",
+                            "status": "VERIFIED",
+                            "method": "REGEX",
+                            "source_type": "MERCHANT_API",
+                            "source_hash": "sha256:" + f"{idx:064x}",
+                            "confidence": 0.95,
+                        },
                     )
                     seeded_ids.append(eid)
                 await seed_session.commit()
