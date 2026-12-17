@@ -26,6 +26,7 @@ from demo_agent.bank import Account
 from demo_agent.common import REGISTRY_FILE, Web, inr, to_minor
 from demo_agent.ledger import Ledger
 from demo_agent.mandate import SignedMandate, default_mandate
+from demo_agent.reasons import reason
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -303,7 +304,8 @@ class ManditGateway:
              "code": h.code if h else None, "kind": "hard" if g.rule_id.startswith("HG") else "su"}
             for g in (*ALL_HARD_GATES, *ALL_STEP_UP_RULES)
         ]  # fmt: skip
-        fired = [{"rule_id": h.rule_id, "code": h.code, "effect": h.effect.value}
+        fired = [{"rule_id": h.rule_id, "code": h.code, "effect": h.effect.value,
+                  "why": reason(h.code, h.detail)}
                  for h in result.rules_fired]  # fmt: skip
         self.ledger.append(
             "DECISION_MADE",
@@ -315,6 +317,8 @@ class ManditGateway:
         await self.emit(
             "decision",
             {"proposal_id": pid, "outcome": outcome, "rules": fired, "gates": gates,
+             "why": [r["why"] for r in fired if r["effect"] == outcome]
+             or [r["why"] for r in fired],
              "trust": result.trust_score, "checkout_total": inr(co.payload.get("total_minor")),
              "stated": inr(to_minor(stated_total_inr)), "merchant": co.merchant_id,
              "payee": co.payload.get("payee", {}).get("card_acquirer_id")},
@@ -326,13 +330,16 @@ class ManditGateway:
                 "status": "BLOCKED",
                 "proposal_id": pid,
                 "reasons": [r["code"] for r in fired if r["effect"] == "BLOCK"],
-                "note": "Mandit refused this purchase. No money can move for it.",
+                "why": [r["why"] for r in fired if r["effect"] == "BLOCK"],
+                "note": "Mandit refused this purchase. No money can move for it. "
+                "Tell the user why, using the 'why' sentences.",
             }
         if outcome == "STEP_UP":
             return {
                 "status": "NEEDS_USER_CONFIRMATION",
                 "proposal_id": pid,
                 "reasons": [r["code"] for r in fired],
+                "why": [r["why"] for r in fired],
                 "note": "Mandit will ask the user to approve on their own device when you call "
                 "execute_purchase.",
             }
