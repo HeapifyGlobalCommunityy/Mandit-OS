@@ -12,11 +12,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, Query, status
 from fastapi.responses import JSONResponse
 
+from .facts import FactLedgerRepository
 from .interface import CheckoutSnapshotService, Merchant, MerchantDirectory, ProposalService
 from .schemas import (
     CheckoutNotFoundError,
     CheckoutSnapshotCreateRequest,
     CheckoutSnapshotResponse,
+    FactNotFoundError,
+    FactResponse,
     GroundingError,
     ProposalCreateRequest,
     ProposalCreateResponse,
@@ -28,6 +31,7 @@ from .service import build_checkout_service, build_merchant_directory, build_pro
 router = APIRouter(prefix="/v1/merchants", tags=["merchants"])
 checkouts_router = APIRouter(prefix="/v1/checkouts", tags=["checkouts"])
 proposals_router = APIRouter(prefix="/v1/proposals", tags=["proposals"])
+facts_router = APIRouter(prefix="/v1/facts", tags=["facts"])
 
 
 def get_directory() -> MerchantDirectory:
@@ -42,6 +46,11 @@ def get_checkout_service() -> CheckoutSnapshotService:
 def get_proposal_service() -> ProposalService:
     """Dependency provider for ProposalService (overridden in tests/app setup)."""
     return build_proposal_service()
+
+
+def get_fact_ledger() -> FactLedgerRepository:
+    """Dependency provider for the append-only Grounded Fact Ledger."""
+    return FactLedgerRepository()
 
 
 def get_agent_context() -> Any:
@@ -223,5 +232,26 @@ async def get_proposal(
         if proposal is None:
             raise ProposalNotFoundError(proposal_id)
         return ProposalResponse.from_domain(proposal)
+    except GroundingError as exc:
+        return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
+
+
+@facts_router.get(
+    "/{fact_id}",
+    status_code=status.HTTP_200_OK,
+    response_model=FactResponse,
+)
+async def get_fact(
+    fact_id: str,
+    ledger: Annotated[FactLedgerRepository, Depends(get_fact_ledger)],
+    session: Annotated[Any, Depends(get_db_session)],
+    x_request_id: Annotated[str | None, Header()] = None,
+) -> FactResponse | JSONResponse:
+    """Retrieve a Grounded Fact Ledger entry by ID (modules/03 section 9)."""
+    try:
+        fact = await ledger.get(session, fact_id)
+        if fact is None:
+            raise FactNotFoundError(fact_id)
+        return FactResponse.from_domain(fact)
     except GroundingError as exc:
         return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
