@@ -12,17 +12,26 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, Query, status
 from fastapi.responses import JSONResponse
 
-from .interface import CheckoutSnapshotService, Merchant, MerchantDirectory
+from .facts import FactLedgerRepository
+from .interface import CheckoutSnapshotService, Merchant, MerchantDirectory, ProposalService
 from .schemas import (
     CheckoutNotFoundError,
     CheckoutSnapshotCreateRequest,
     CheckoutSnapshotResponse,
+    FactNotFoundError,
+    FactResponse,
     GroundingError,
+    ProposalCreateRequest,
+    ProposalCreateResponse,
+    ProposalNotFoundError,
+    ProposalResponse,
 )
-from .service import build_checkout_service, build_merchant_directory
+from .service import build_checkout_service, build_merchant_directory, build_proposal_service
 
 router = APIRouter(prefix="/v1/merchants", tags=["merchants"])
 checkouts_router = APIRouter(prefix="/v1/checkouts", tags=["checkouts"])
+proposals_router = APIRouter(prefix="/v1/proposals", tags=["proposals"])
+facts_router = APIRouter(prefix="/v1/facts", tags=["facts"])
 
 
 def get_directory() -> MerchantDirectory:
@@ -32,6 +41,21 @@ def get_directory() -> MerchantDirectory:
 def get_checkout_service() -> CheckoutSnapshotService:
     """Dependency provider for CheckoutSnapshotService (overridden in tests/app setup)."""
     return build_checkout_service()
+
+
+def get_proposal_service() -> ProposalService:
+    """Dependency provider for ProposalService (overridden in tests/app setup)."""
+    return build_proposal_service()
+
+
+def get_fact_ledger() -> FactLedgerRepository:
+    """Dependency provider for the append-only Grounded Fact Ledger."""
+    return FactLedgerRepository()
+
+
+def get_agent_context() -> Any:
+    """Fail-closed agent authentication provider (overridden by gateway/auth setup)."""
+    return None
 
 
 def get_db_session() -> Any:
@@ -160,5 +184,74 @@ async def refetch_checkout_snapshot(
     try:
         snapshot = await service.refetch_checkout(checkout_id, session=session)
         return CheckoutSnapshotResponse.from_domain(snapshot)
+    except GroundingError as exc:
+        return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
+
+
+@proposals_router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ProposalCreateResponse,
+)
+async def create_proposal(
+    req: ProposalCreateRequest,
+    service: Annotated[ProposalService, Depends(get_proposal_service)],
+    agent: Annotated[Any, Depends(get_agent_context)],
+    session: Annotated[Any, Depends(get_db_session)],
+    x_request_id: Annotated[str | None, Header()] = None,
+) -> ProposalCreateResponse | JSONResponse:
+    """Intake and persist a structured purchase proposal (modules/03 section 6.1)."""
+    if agent is None or not getattr(agent, "agent_id", None):
+        return _error_response(
+            401,
+            "UNAUTHENTICATED",
+            "Authenticated agent context is required",
+            x_request_id,
+        )
+    try:
+        proposal = await service.create_proposal(req.to_domain(), agent, session=session)
+        return ProposalCreateResponse.from_domain(proposal)
+    except GroundingError as exc:
+        return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
+
+
+@proposals_router.get(
+    "/{proposal_id}",
+    status_code=status.HTTP_200_OK,
+    response_model=ProposalResponse,
+)
+async def get_proposal(
+    proposal_id: str,
+    service: Annotated[ProposalService, Depends(get_proposal_service)],
+    session: Annotated[Any, Depends(get_db_session)],
+    x_request_id: Annotated[str | None, Header()] = None,
+) -> ProposalResponse | JSONResponse:
+    """Retrieve a stored proposal by ID."""
+    try:
+        proposal = await service.get_proposal(proposal_id, session=session)
+        if proposal is None:
+            raise ProposalNotFoundError(proposal_id)
+        return ProposalResponse.from_domain(proposal)
+    except GroundingError as exc:
+        return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
+
+
+@facts_router.get(
+    "/{fact_id}",
+    status_code=status.HTTP_200_OK,
+    response_model=FactResponse,
+)
+async def get_fact(
+    fact_id: str,
+    ledger: Annotated[FactLedgerRepository, Depends(get_fact_ledger)],
+    session: Annotated[Any, Depends(get_db_session)],
+    x_request_id: Annotated[str | None, Header()] = None,
+) -> FactResponse | JSONResponse:
+    """Retrieve a Grounded Fact Ledger entry by ID (modules/03 section 9)."""
+    try:
+        fact = await ledger.get(session, fact_id)
+        if fact is None:
+            raise FactNotFoundError(fact_id)
+        return FactResponse.from_domain(fact)
     except GroundingError as exc:
         return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)

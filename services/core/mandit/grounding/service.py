@@ -1,4 +1,4 @@
-"""Grounding wiring (modules/03): merchant registry and checkout snapshot service."""
+"""Grounding wiring (modules/03): registry, checkout snapshots, and proposals."""
 
 from __future__ import annotations
 
@@ -14,10 +14,13 @@ from .checkout import (
 )
 from .interface import (
     CheckoutSnapshotService,
+    MandateLookup,
     MerchantCheckoutClient,
     MerchantDirectory,
     MerchantKeyProvider,
+    ProposalService,
 )
+from .proposal import DatabaseMandateLookup, ProposalRepository, ProposalServiceImpl
 from .registry.yaml_directory import DEFAULT_REGISTRY_PATH, YamlMerchantDirectory
 
 
@@ -42,4 +45,17 @@ def build_checkout_service(
         key_provider=key_provider or DatabaseMerchantKeyProvider(),
         checkout_client=checkout_client or HttpMerchantCheckoutClient(),
         repository=CheckoutSnapshotRepository(),
+    )
+
+
+def build_proposal_service(
+    *,
+    checkout_service: CheckoutSnapshotService | None = None,
+    mandate_lookup: MandateLookup | None = None,
+) -> ProposalService:
+    """Construct the ProposalService with default checkout and mandate lookup adapters."""
+    return ProposalServiceImpl(
+        checkout_service=checkout_service or build_checkout_service(),
+        mandate_lookup=mandate_lookup or DatabaseMandateLookup(),
+        repository=ProposalRepository(),
     )
