@@ -38,6 +38,25 @@ class CheckoutSnapshot:
         if isinstance(self.amount_minor, bool) or self.amount_minor <= 0:
             raise ValueError(f"checkout.amount_minor must be positive, got {self.amount_minor}")
 
+    @property
+    def total_minor(self) -> int:
+        return self.amount_minor
+
+    @property
+    def lines(self) -> tuple[dict[str, Any], ...]:
+        raw_lines = self.payload.get("lines")
+        return tuple(raw_lines) if isinstance(raw_lines, list) else ()
+
+    @property
+    def delivery(self) -> dict[str, Any]:
+        raw_delivery = self.payload.get("delivery")
+        return dict(raw_delivery) if isinstance(raw_delivery, dict) else {}
+
+    @property
+    def returns(self) -> dict[str, Any]:
+        raw_returns = self.payload.get("returns")
+        return dict(raw_returns) if isinstance(raw_returns, dict) else {}
+
 
 class CheckoutSnapshotCreateRequest(BaseModel):
     """HTTP request body for POST /v1/checkouts/snapshots."""

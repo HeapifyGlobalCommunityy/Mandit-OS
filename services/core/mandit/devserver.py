@@ -21,6 +21,7 @@ app.include_router(gateway_api.router)
 app.include_router(safety_api.router)
 app.include_router(safety_api.content_router)
 app.include_router(grounding_api.router)
+app.include_router(grounding_api.checkouts_router)
 app.include_router(mandates_api.router)
 
 if __name__ == "__main__":
