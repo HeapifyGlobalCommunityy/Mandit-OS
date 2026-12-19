@@ -275,6 +275,14 @@ class FactResponse(BaseModel):
         )
 
 
+class ProposalVerifyRequest(BaseModel):
+    """HTTP request body for POST /v1/proposals/{proposal_id}/verify."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    refresh: bool = False
+
+
 class GroundingError(Exception):
     """Base exception for Grounding errors mapped to REFERENCE.md §7.6."""
 
@@ -369,6 +377,16 @@ class FactNotFoundError(GroundingError):
             message=f"Fact {fact_id!r} not found",
             status_code=404,
             details={"fact_id": fact_id},
+        )
+
+
+class VerificationNotFoundError(GroundingError):
+    def __init__(self, proposal_id: str) -> None:
+        super().__init__(
+            code="NOT_FOUND",
+            message=f"No verification report found for proposal {proposal_id!r}",
+            status_code=404,
+            details={"proposal_id": proposal_id},
         )
 
 

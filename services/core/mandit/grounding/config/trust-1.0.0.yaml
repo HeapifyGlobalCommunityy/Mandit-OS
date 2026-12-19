@@ -1,0 +1,34 @@
+trust_model_version: "trust-1.0.0"
+
+weights:
+  G: 0.30
+  C: 0.15
+  S: 0.20
+  R: 0.10
+  P: 0.25
+
+claim_weights:
+  CRITICAL: 3
+  STANDARD: 1
+
+source_reliability:
+  REGULATOR_REGISTRY: 1.0
+  USER_INSTRUCTION: 1.0
+  MERCHANT_API_SIGNED: 1.0
+  MERCHANT_API_UNSIGNED: 0.7
+  WEB_PAGE: 0.3
+
+freshness:
+  full_seconds: 300
+  zero_seconds: 1800
+
+injection_factors:
+  NONE: 1.0
+  LOW: 0.9
+  MEDIUM: 0.6
+  HIGH: 0.2
+
+bands:
+  allow_min: 0.90
+  step_up_min: 0.70
+  retrieve_more_min: 0.50

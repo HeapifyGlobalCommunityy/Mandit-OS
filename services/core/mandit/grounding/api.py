@@ -13,7 +13,13 @@ from fastapi import APIRouter, Depends, Header, Query, status
 from fastapi.responses import JSONResponse
 
 from .facts import FactLedgerRepository
-from .interface import CheckoutSnapshotService, Merchant, MerchantDirectory, ProposalService
+from .interface import (
+    CheckoutSnapshotService,
+    Merchant,
+    MerchantDirectory,
+    ProposalService,
+    VerificationService,
+)
 from .schemas import (
     CheckoutNotFoundError,
     CheckoutSnapshotCreateRequest,
@@ -25,8 +31,15 @@ from .schemas import (
     ProposalCreateResponse,
     ProposalNotFoundError,
     ProposalResponse,
+    ProposalVerifyRequest,
+    VerificationNotFoundError,
 )
-from .service import build_checkout_service, build_merchant_directory, build_proposal_service
+from .service import (
+    build_checkout_service,
+    build_merchant_directory,
+    build_proposal_service,
+    build_verification_service,
+)
 
 router = APIRouter(prefix="/v1/merchants", tags=["merchants"])
 checkouts_router = APIRouter(prefix="/v1/checkouts", tags=["checkouts"])
@@ -46,6 +59,11 @@ def get_checkout_service() -> CheckoutSnapshotService:
 def get_proposal_service() -> ProposalService:
     """Dependency provider for ProposalService (overridden in tests/app setup)."""
     return build_proposal_service()
+
+
+def get_verification_service() -> VerificationService:
+    """Dependency provider for VerificationService (overridden in tests/app setup)."""
+    return build_verification_service()
 
 
 def get_fact_ledger() -> FactLedgerRepository:
@@ -232,6 +250,40 @@ async def get_proposal(
         if proposal is None:
             raise ProposalNotFoundError(proposal_id)
         return ProposalResponse.from_domain(proposal)
+    except GroundingError as exc:
+        return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
+
+
+@proposals_router.post("/{proposal_id}/verify", status_code=status.HTTP_200_OK)
+async def verify_proposal(
+    proposal_id: str,
+    service: Annotated[VerificationService, Depends(get_verification_service)],
+    session: Annotated[Any, Depends(get_db_session)],
+    req: ProposalVerifyRequest | None = None,
+    x_request_id: Annotated[str | None, Header()] = None,
+) -> JSONResponse:
+    """Run claim verification, calculator, selection sanity, and Trust Score."""
+    refresh = req.refresh if req is not None else False
+    try:
+        report = await service.verify(proposal_id, refresh=refresh, session=session)
+        return JSONResponse(status_code=200, content=report.to_dict())
+    except GroundingError as exc:
+        return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
+
+
+@proposals_router.get("/{proposal_id}/verification", status_code=status.HTTP_200_OK)
+async def get_latest_verification(
+    proposal_id: str,
+    service: Annotated[VerificationService, Depends(get_verification_service)],
+    session: Annotated[Any, Depends(get_db_session)],
+    x_request_id: Annotated[str | None, Header()] = None,
+) -> JSONResponse:
+    """Retrieve the latest verification report for ``proposal_id``."""
+    try:
+        report = await service.latest_verification(proposal_id, session=session)
+        if report is None:
+            raise VerificationNotFoundError(proposal_id)
+        return JSONResponse(status_code=200, content=report.to_dict())
     except GroundingError as exc:
         return _error_response(exc.status_code, exc.code, exc.message, x_request_id, exc.details)
 

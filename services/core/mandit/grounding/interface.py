@@ -97,3 +97,82 @@ class ProposalService(Protocol):
         proposal_id: str,
         session: Any = None,
     ) -> Proposal | None: ...
+
+
+class VerificationService(Protocol):
+    """Verification report generation and retrieval contract (modules/03 section 3)."""
+
+    async def verify(
+        self,
+        proposal_id: str,
+        refresh: bool = False,
+        session: Any = None,
+    ) -> Any: ...
+
+    async def latest_verification(
+        self,
+        proposal_id: str,
+        session: Any = None,
+    ) -> Any | None: ...
+
+
+class GroundingService(Protocol):
+    """Full published Grounding and Verification facade consumed by Teams 2, 4, and 5."""
+
+    async def get_merchant(self, merchant_id: str) -> Merchant | None: ...
+
+    async def resolve_domain(self, domain: str) -> Merchant | None: ...
+
+    async def list_domains(self) -> list[str]: ...
+
+    async def store_checkout(
+        self,
+        signed_checkout: str,
+        merchant_id: str,
+        transaction_id: str,
+        session: Any = None,
+    ) -> CheckoutSnapshot: ...
+
+    async def get_checkout(
+        self,
+        checkout_id: str,
+        session: Any = None,
+    ) -> CheckoutSnapshot | None: ...
+
+    async def refetch_checkout(
+        self,
+        checkout_id: str,
+        session: Any = None,
+    ) -> CheckoutSnapshot: ...
+
+    async def create_proposal(
+        self,
+        req: ProposalCreate,
+        agent: Any,
+        session: Any = None,
+    ) -> Proposal: ...
+
+    async def get_proposal(
+        self,
+        proposal_id: str,
+        session: Any = None,
+    ) -> Proposal | None: ...
+
+    async def verify(
+        self,
+        proposal_id: str,
+        refresh: bool = False,
+        session: Any = None,
+    ) -> Any: ...
+
+    async def latest_verification(
+        self,
+        proposal_id: str,
+        session: Any = None,
+    ) -> Any | None: ...
+
+    async def get_fact(
+        self,
+        fact_id: str,
+        session: Any = None,
+    ) -> Any | None: ...
