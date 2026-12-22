@@ -243,6 +243,38 @@ class ProposalResponse(BaseModel):
         )
 
 
+class FactResponse(BaseModel):
+    """HTTP 200 response body for GET /v1/facts/{fact_id}."""
+
+    fact_id: str
+    proposal_id: str
+    claim_id: str
+    statement: dict[str, Any]
+    source_type: str
+    source_ref: str
+    source_hash: str
+    observed_at: datetime
+    status: str
+    confidence: float
+    created_at: datetime
+
+    @classmethod
+    def from_domain(cls, fact: Any) -> FactResponse:
+        return cls(
+            fact_id=fact.fact_id,
+            proposal_id=fact.proposal_id,
+            claim_id=fact.claim_id,
+            statement=fact.statement,
+            source_type=fact.source_type,
+            source_ref=fact.source_ref,
+            source_hash=fact.source_hash,
+            observed_at=fact.observed_at,
+            status=fact.status,
+            confidence=fact.confidence,
+            created_at=fact.created_at,
+        )
+
+
 class GroundingError(Exception):
     """Base exception for Grounding errors mapped to REFERENCE.md §7.6."""
 
@@ -327,6 +359,16 @@ class ProposalNotFoundError(GroundingError):
             message=f"Proposal {proposal_id!r} not found",
             status_code=404,
             details={"proposal_id": proposal_id},
+        )
+
+
+class FactNotFoundError(GroundingError):
+    def __init__(self, fact_id: str) -> None:
+        super().__init__(
+            code="NOT_FOUND",
+            message=f"Fact {fact_id!r} not found",
+            status_code=404,
+            details={"fact_id": fact_id},
         )
 
 
