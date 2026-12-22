@@ -457,3 +457,48 @@ def test_fact_ledger_rejects_incomplete_attributes_and_serves_http_get(db_sessio
     missing = client.get("/v1/facts/fact_missing")
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_missing_mandate_is_unverifiable_and_fails_closed(db_session) -> None:
+    prop, snap, merchant, cat_item, now = _setup_proposal(db_session)
+    bundle = _run(
+        construct_and_verify_claims(
+            db_session,
+            verification_id="ver_05NOMANDATE",
+            proposal=prop,
+            checkout=snap,
+            sources=AuthoritativeSources(
+                merchant=merchant,
+                catalog_products={("mer_croma_demo", "ASUS-TUF-A15-4060"): cat_item},
+                mandate_state=None,
+                now=now,
+            ),
+            claim_repo=ClaimRepository(),
+        )
+    )
+
+    claim = next(c for c in bundle.claims if c.claim_type == "USER_INSTRUCTION")
+    assert claim.status == "UNVERIFIABLE"
+    assert claim.confidence == 0.0
+    assert claim.authoritative_value is None
+    assert bundle.critical_unverified == ["USER_INSTRUCTION"]
+
+    match = bundle.mandate_match.to_dict()
+    assert match["mandate_id"] == prop.mandate_id
+    assert match["satisfied"] is False
+    assert [v["code"] for v in match["violations"]] == ["MANDATE_NOT_FOUND"]
+    assert match["remaining_minor"] == 0
+
+    fact = db_session.execute(
+        select(FactModel).where(FactModel.fact_id == claim.fact_id)
+    ).scalar_one()
+    assert fact.status == "UNVERIFIABLE"
+    assert fact.statement["object"] is False
+
+    absts = build_abstentions_for_claims(
+        verification_id="ver_05NOMANDATE",
+        proposal_id=prop.proposal_id,
+        claims=bundle.claims,
+        merchant_name=merchant.legal_name,
+    )
+    assert [a.code for a in absts] == ["MANDATE_UNVERIFIED"]

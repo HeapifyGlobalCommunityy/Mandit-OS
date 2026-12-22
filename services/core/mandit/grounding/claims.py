@@ -14,7 +14,7 @@ from mandit.grounding.facts import FactLedgerRepository
 from mandit.grounding.interface import Merchant
 from mandit.grounding.models import ClaimModel, now_utc
 from mandit.grounding.schemas import CheckoutSnapshot, DependencyUnavailableError, Proposal
-from mandit.mandates.matching import MandateState, MandateStatus, MatchResult, ProposedAction
+from mandit.mandates.matching import MandateState, MatchResult, MatchViolation, ProposedAction
 from mandit.mandates.matching import match as evaluate_mandate_match
 from mandit.mandates.schemas import Constraints
 
@@ -172,7 +172,7 @@ def _build_mandate_state(mandate_dict: dict[str, Any]) -> MandateState:
         constraints=Constraints.model_validate(mandate_dict["constraints"]),
         not_before=mandate_dict["not_before"],
         expires_at=mandate_dict["expires_at"],
-        status=mandate_dict.get("status", "ACTIVE"),  # type: ignore[arg-type]
+        status=mandate_dict.get("status", "ACTIVE"),
     )
 
 
@@ -698,7 +698,22 @@ async def construct_and_verify_claims(
 
     # 8. USER_INSTRUCTION (CRITICAL via Team 1 MandateService.match)
     if sources.mandate_state is None:
-        mandate_res = MatchResult(satisfied=False)
+        # Fail closed: without a mandate there is nothing the user authorised.
+        mandate_res = MatchResult(
+            mandate_id=proposal.mandate_id,
+            mandate_version=0,  # real versions start at 1
+            satisfied=False,
+            violations=(
+                MatchViolation(
+                    code="MANDATE_NOT_FOUND",
+                    field="mandate_id",
+                    expected=proposal.mandate_id,
+                    actual=None,
+                ),
+            ),
+            signals=(),
+            remaining_minor=0,
+        )
         man_status: ClaimStatus = "UNVERIFIABLE"
         man_auth: dict[str, Any] | None = None
         man_hash = hashing.digest({"mandate_id": proposal.mandate_id, "found": False})
