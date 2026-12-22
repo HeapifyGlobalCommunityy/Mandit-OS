@@ -267,7 +267,7 @@ def test_script_changes_raise_suspicious_script():
     signals = {s["code"]: s for s in report.site_risk["signals"]}
     assert "SUSPICIOUS_SCRIPT" in signals
     assert "pay.attacker.example" in signals["SUSPICIOUS_SCRIPT"]["detail"]
-    assert report.site_risk["scanner_version"] == "site-scan-1.1.0"
+    assert report.site_risk["scanner_version"] == "site-scan-1.2.0"
 
 
 def test_static_fetch_never_raises_suspicious_script():

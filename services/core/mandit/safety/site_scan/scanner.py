@@ -18,6 +18,7 @@ from .ports import (
     ProviderCheck,
     RegistryMerchant,
 )
+from .pricing import PricingObservation, check_drip_pricing
 from .tls import TlsProbe, TlsResult
 
 if TYPE_CHECKING:  # interface.py imports this package; avoid the cycle at runtime
@@ -110,11 +111,14 @@ class SiteScanner:
         *,
         disabled: frozenset[str] = frozenset(),
         script_changes: Sequence[ScriptChange] = (),
+        pricing: PricingObservation | None = None,
     ) -> SiteScanResult:
         """Scan ``url`` (and its HTML, when given). Raises InvalidScanTarget if unscannable.
 
         ``script_changes`` come from the browser fetcher: payment-relevant values a page script
         changed after they were first set. They raise SUSPICIOUS_SCRIPT; static fetches pass none.
+        ``pricing`` is the product-page price and the merchant-signed checkout of one purchase;
+        it raises DRIP_PRICING when the checkout costs more than the configured share above it.
         """
         scheme, host = parse_target(url)
         try:
@@ -142,6 +146,10 @@ class SiteScanner:
             self._check_checkout(html, url, host.ascii, verified, found)
         if script_changes:
             found["SUSPICIOUS_SCRIPT"] = _describe_changes(script_changes)
+        if pricing is not None:
+            drip = check_drip_pricing(pricing, self._cfg.drip_pricing_threshold)
+            if drip:
+                found["DRIP_PRICING"] = drip
 
         signals = tuple(
             Signal(code, self._cfg.signals[code].weight, found[code])

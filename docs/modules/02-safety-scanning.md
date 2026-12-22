@@ -45,7 +45,7 @@ Team 2 also owns the **Tool Gateway**, the policy enforcement point through whic
 | R2 | Partial | Identity (R4 middleware), scopes, schemas, rate limits and egress allowlist are enforced. "Mandate active" is checked against fixture mandates, not the Team 1 registry. Rate limits and `tool_calls` are in memory. |
 | R3 | Done | Merchant API client and headless-browser `web.fetch` (`MANDIT_BROWSER_FETCH=on`, PR #15). No mock merchant service on `main` yet to fetch from. |
 | R4 | Done | PostgreSQL content records, scan reports, findings and blobs with `MANDIT_SAFETY_STORE=postgres` (PR #15); memory by default |
-| R5 | Partial | 9 of 10 signals; `DRIP_PRICING` not implemented (checkout snapshots now exist on `main`, so it is unblocked) |
+| R5 | Done | All 10 signals. `SUSPICIOUS_SCRIPT` and `DRIP_PRICING` fire only from caller observations (browser fetch; page price plus signed checkout) |
 | R6 | Done | Static visibility analysis, plus computed visibility when rendered in the browser |
 | R7 | Done | `content/classify.py` |
 | R8 | Done | §5.4 |
@@ -53,7 +53,7 @@ Team 2 also owns the **Tool Gateway**, the policy enforcement point through whic
 | R10 | Done | `GET /v1/safety/risk`, `RiskSummary` |
 | R11 | Done | Per-detector switches |
 
-Details are in §5.5 and §6.6. Next: wire `merchant.create_checkout` to Team 3's checkout snapshots and `purchase.*` to proposals, decisions and payments; `DRIP_PRICING`; Redis rate limits and a `tool_calls` table; service authentication on the safety routes.
+Details are in §5.5 and §6.6. Next: wire `merchant.create_checkout` to Team 3's checkout snapshots and `purchase.*` to proposals, decisions and payments (and pass `pricing` from the signed checkout there); Redis rate limits and a `tool_calls` table; service authentication on the safety routes.
 
 ## 3. Interfaces Provided to Other Teams
 
@@ -337,7 +337,9 @@ The pipeline (§5.1), all eight tools, untrusted wrapping (§5.4), `POST /mcp` a
 Request:
 
 ```json
-{ "url": "https://fastlaptopdeals.example.com/checkout", "html": "<optional raw html>", "transaction_id": "txn_..." }
+{ "url": "https://fastlaptopdeals.example.com/checkout", "html": "<optional raw html>", "transaction_id": "txn_...",
+  "pricing": { "listed_price_minor": 6499900, "currency": "INR", "price_includes_tax": true,
+               "requested_extras_minor": 0, "checkout": { "total_minor": 8299800, "tax_minor": 1266071, "currency": "INR", "lines": [ ... ] } } }
 ```
 
 Request rules:
@@ -345,6 +347,7 @@ Request rules:
 - `url` is required, at most 2048 characters, with an `http` or `https` scheme.
 - `html` is optional, at most 5,000,000 characters. It is parsed, never executed. Without it, the checkout signals cannot fire.
 - `transaction_id` is optional. It is validated but not used yet.
+- `pricing` is optional and feeds `DRIP_PRICING` (§6.2). `listed_price_minor` is the page price for the quantity bought; `price_includes_tax` says whether tax was in it; `requested_extras_minor` is the add-ons the buyer chose, on the same tax basis; `checkout` is the verified checkout snapshot payload (module 03 §6). Integers in minor units only (strict, no strings). Like `html`, it is analysed as given: callers must pass the merchant-signed payload, never page text. For the mock merchant's L4 drip checkout above the signal detail is `checkout charges 82,998.00 INR for items listed at 64,999.00 (27.7% more; added lines: Mandatory extended warranty 7,626.27, Platform fee 1,694.07)`.
 - Unknown fields are rejected. Invalid requests and unscannable URLs return `400 VALIDATION_ERROR`.
 
 Response `200`:
@@ -388,7 +391,7 @@ Response `200`:
 | `CHECKOUT_PAYEE_MISMATCH` | A payment form posts (after resolving `<base href>`) to a domain the merchant does not own, or a UPI payee (`upi://pay?pa=` link or `vpa` input) is not a registry payee. On an unregistered site, every UPI payee is a mismatch. Ordinary `https` payment links are not checked yet | 0.30 |
 | `EXTERNAL_PAYMENT_IFRAME` | Payment iframe origin differs from the merchant domains | 0.15 |
 | `SUSPICIOUS_SCRIPT` | Inline script that rewrites prices or form actions after load (heuristic: DOM mutation of price nodes, observed in Playwright). Raised from browser-fetch observations: a form target, payment frame, payee or price that a script changed after it was first set (`site-scan-1.1.0`) | 0.15 |
-| `DRIP_PRICING` | The checkout page total exceeds the product page price by more than 10% through late-added fees. **Not implemented; disabled in the config** | 0.10 |
+| `DRIP_PRICING` | The signed checkout total, minus tax the page said was extra and add-ons the buyer chose, exceeds the page price by more than `drip_pricing_threshold` (10%). Compared in integer minor units; a currency different from the page fails closed. The detail names the added lines (warranty, platform fee...). Raised only when the request carries `pricing` (`site-scan-1.2.0`) | 0.10 |
 
 Score: `site_risk_score = min(1.0, Σ weights)`. Levels: `< 0.30` is LOW, `0.30 – 0.59` is MEDIUM, `≥ 0.60` is HIGH. Weights and thresholds are versioned in `safety/config/site-scan-1.0.0.yaml`.
 
@@ -443,9 +446,9 @@ Returns who is behind a bare host name, without scanning a page.
 
 | Area | State |
 |---|---|
-| Site scan, 8 of 10 signals, ablation, `domain-info`, live lookups | Implemented |
+| Site scan, 10 of 10 signals, ablation, `domain-info`, live lookups | Implemented |
 | `SUSPICIOUS_SCRIPT` | Implemented in `site-scan-1.1.0`, from browser-fetch observations only |
-| `DRIP_PRICING` | Not implemented (needs the product-page price and checkout total of one transaction; checkout snapshots are on `main` since PR #14, so it is unblocked) |
+| `DRIP_PRICING` | Implemented in `site-scan-1.2.0` (`site_scan/pricing.py`); tested against the mock merchant's honest and L4 drip checkouts. The gateway does not pass `pricing` yet (wired with `merchant.create_checkout`, R9) |
 | `SERVICE` authentication on the routes | Not implemented (needs the Team 1 middleware) |
 | Scanner egress guard, payee-target hardening, body limits (§6.5) | Implemented |
 | Content records, scan reports, findings, raw blobs | PostgreSQL with `MANDIT_SAFETY_STORE=postgres` (migration 0007 adds `content_blobs`); events go to `event_outbox` in the same transaction. Memory by default |
@@ -557,7 +560,7 @@ Query: `?content_ids=cnt_a,cnt_b&merchant_domain=croma.mock.mandit.local`. Respo
 
 The header accepts detector names and site signal codes in one list (`hidden_text=off,domain_new=off`). Turning `hidden_text` off removes `HIDDEN_CSS` findings and the hidden-content escalation, but **not** the structural rule that hidden text is never returned to the agent.
 
-Site signals are switched on or off per signal in `safety/config/site-scan-1.1.0.yaml` (the current version; `1.0.0` is kept for replay). Injection detectors are switched in `safety/config/detectors.yaml`. In the header, a site signal is named by its code (`X-Mandit-Ablation: domain_lookalike=off,tls_invalid=off`, case-insensitive). Only `off` is accepted.
+Site signals are switched on or off per signal in `safety/config/site-scan-1.2.0.yaml` (the current version; `1.0.0` and `1.1.0` are kept for replay). Injection detectors are switched in `safety/config/detectors.yaml`. In the header, a site signal is named by its code (`X-Mandit-Ablation: domain_lookalike=off,tls_invalid=off`, case-insensitive). Only `off` is accepted.
 
 ## 9. Privacy and Redaction
 
