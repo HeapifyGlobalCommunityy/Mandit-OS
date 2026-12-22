@@ -177,12 +177,17 @@ class ProposalServiceImpl:
         agent_id = getattr(agent, "agent_id", None)
         if not isinstance(agent_id, str) or not agent_id:
             raise CheckoutValidationError("Agent context missing valid agent_id")
-        agent_key_thumbprint = str(getattr(agent, "key_thumbprint", "") or "")
+        agent_key_thumbprint = getattr(agent, "key_thumbprint", None)
+        if not isinstance(agent_key_thumbprint, str) or not agent_key_thumbprint.strip():
+            raise CheckoutValidationError("Agent context missing valid key_thumbprint")
 
         stated_amount_minor, stated_currency = _validate_stated(req.stated)
 
         checkout = await self.checkout_service.get_checkout(req.checkout_id, session=sess)
         if checkout is None:
+            raise CheckoutNotFoundError(req.checkout_id)
+        # A checkout is only visible inside the transaction it was created in.
+        if checkout.transaction_id != req.transaction_id:
             raise CheckoutNotFoundError(req.checkout_id)
         if not checkout.merchant_signature_valid:
             raise CheckoutSignatureInvalidError(

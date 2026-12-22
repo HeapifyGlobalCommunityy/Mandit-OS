@@ -214,13 +214,26 @@ async def create_proposal(
 async def get_proposal(
     proposal_id: str,
     service: Annotated[ProposalService, Depends(get_proposal_service)],
+    agent: Annotated[Any, Depends(get_agent_context)],
     session: Annotated[Any, Depends(get_db_session)],
     x_request_id: Annotated[str | None, Header()] = None,
 ) -> ProposalResponse | JSONResponse:
-    """Retrieve a stored proposal by ID."""
+    """Return a proposal to the agent that owns it (REFERENCE section 9.3).
+
+    USER and SERVICE callers are refused until their authentication is wired. Another agent's
+    proposal is reported as not found, so its existence is not disclosed.
+    """
+    agent_id = getattr(agent, "agent_id", None)
+    if not agent_id:
+        return _error_response(
+            401,
+            "UNAUTHENTICATED",
+            "Authenticated agent context is required",
+            x_request_id,
+        )
     try:
         proposal = await service.get_proposal(proposal_id, session=session)
-        if proposal is None:
+        if proposal is None or proposal.agent_id != agent_id:
             raise ProposalNotFoundError(proposal_id)
         return ProposalResponse.from_domain(proposal)
     except GroundingError as exc:

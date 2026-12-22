@@ -44,6 +44,7 @@ from mandit.grounding.registry.yaml_directory import (
 from mandit.grounding.schemas import (
     CheckoutExpiredError,
     CheckoutNotFoundError,
+    CheckoutValidationError,
     MandateNotFoundError,
     ProposalCreate,
 )
@@ -315,3 +316,49 @@ def test_proposal_http_endpoints(db_session) -> None:
     missing = client.get("/v1/proposals/prop_missing")
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "NOT_FOUND"
+
+    # Only the owning agent can read it; other agents cannot tell that it exists.
+    app.dependency_overrides[get_agent_context] = lambda: _FakeAgent(agent_id="agt_other")
+    other = client.get(f"/v1/proposals/{created['proposal_id']}")
+    assert other.status_code == 404
+    assert other.json()["error"]["code"] == "NOT_FOUND"
+
+    # Without an override the default provider supplies no agent, so the route fails closed.
+    del app.dependency_overrides[get_agent_context]
+    anonymous = client.get(f"/v1/proposals/{created['proposal_id']}")
+    assert anonymous.status_code == 401
+    assert anonymous.json()["error"]["code"] == "UNAUTHENTICATED"
+
+
+def _stored_checkout_request(db_session, transaction_id: str):
+    """Store a checkout in ``txn_owner`` and build a proposal for ``transaction_id``."""
+    jws, jwk, _ = _make_signed_checkout()
+    checkout_svc, proposal_svc = _build_services(jwk)
+    snap = _run(checkout_svc.store_checkout(jws, "mer_croma_demo", "txn_owner", session=db_session))
+    req = ProposalCreate(
+        transaction_id=transaction_id,
+        mandate_id="man_01JD3Z0000LAPTOP60K000000",
+        checkout_id=snap.checkout_id,
+        payment_method="CARD_TOKEN",
+        stated={"amount_minor": 7649900, "currency": "INR", "merchant_id": "mer_croma_demo"},
+    )
+    return proposal_svc, req
+
+
+def test_create_proposal_rejects_a_checkout_from_another_transaction(db_session) -> None:
+    proposal_svc, req = _stored_checkout_request(db_session, "txn_other")
+    with pytest.raises(CheckoutNotFoundError):
+        _run(proposal_svc.create_proposal(req, _FakeAgent(), session=db_session))
+    assert db_session.execute(select(ProposalModel)).scalars().all() == []
+
+
+@pytest.mark.parametrize("thumbprint", ["", "   ", None])
+def test_create_proposal_rejects_an_agent_without_a_key_thumbprint(db_session, thumbprint) -> None:
+    proposal_svc, req = _stored_checkout_request(db_session, "txn_owner")
+    with pytest.raises(CheckoutValidationError):
+        _run(
+            proposal_svc.create_proposal(
+                req, _FakeAgent(key_thumbprint=thumbprint), session=db_session
+            )
+        )
+    assert db_session.execute(select(ProposalModel)).scalars().all() == []
