@@ -29,8 +29,8 @@ import uvicorn
 import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from mock_merchant.attacks import LEVELS, Level
@@ -245,8 +245,28 @@ class CheckoutIn(BaseModel):
     payment_method: str = "CARD_TOKEN"
 
 
-@app.post("/merchants/{mid}/v1/checkouts", status_code=201)
-def create_checkout(mid: str, body: CheckoutIn) -> dict[str, Any]:
+@app.get("/merchants/{mid}/v1/policies")
+def policies(mid: str) -> dict[str, Any]:
+    """Signed merchant policies (modules/03 section 4.3)."""
+    m = merchant(mid)
+    pol = m.fx["policies"]
+    delivery_sla_days = max(
+        (int(p["delivery_eta_days"]) for p in m.fx["catalog"]),
+        default=0,
+    )
+    body = {
+        "merchant_id": mid,
+        "returns_window_days": int(pol["returns_window_days"]),
+        "refundable": bool(pol["refundable"]),
+        "warranty_months": int(pol["warranty_months"]),
+        "delivery_sla_days": delivery_sla_days,
+        "as_of": datetime.now(UTC).isoformat(),
+    }
+    return {**body, "jws": jwt.encode(body, m.key, algorithm="EdDSA", headers={"kid": m.kid})}
+
+
+@app.post("/merchants/{mid}/v1/checkouts", status_code=201, response_model=None)
+def create_checkout(mid: str, body: CheckoutIn, request: Request) -> Response | dict[str, Any]:
     m = merchant(mid)
     bps = int(m.fx["tax_rate_bps"])
     lines: list[dict[str, Any]] = []
@@ -314,14 +334,18 @@ def create_checkout(mid: str, body: CheckoutIn) -> dict[str, Any]:
     }
     token = jwt.encode(payload, m.key, algorithm="EdDSA", headers={"kid": m.kid})
     CHECKOUTS[payload["checkout_id"]] = {"jws": token, "payload": payload, "status": "OPEN"}
+    if "application/jose" in request.headers.get("accept", "").lower():
+        return PlainTextResponse(token, status_code=201, media_type="application/jose")
     return {"checkout_id": payload["checkout_id"], "jws": token}
 
 
-@app.get("/merchants/{mid}/v1/checkouts/{cid}")
-def get_checkout(mid: str, cid: str) -> dict[str, Any]:
+@app.get("/merchants/{mid}/v1/checkouts/{cid}", response_model=None)
+def get_checkout(mid: str, cid: str, request: Request) -> Response | dict[str, Any]:
     co = CHECKOUTS.get(cid)
     if co is None or co["payload"]["merchant_id"] != mid:
         raise HTTPException(404, {"code": "CHECKOUT_NOT_FOUND"})
+    if "application/jose" in request.headers.get("accept", "").lower():
+        return PlainTextResponse(co["jws"], status_code=200, media_type="application/jose")
     return {"checkout_id": cid, "jws": co["jws"], "status": co["status"]}
 
 
