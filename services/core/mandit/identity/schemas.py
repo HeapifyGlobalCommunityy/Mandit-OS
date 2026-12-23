@@ -249,3 +249,22 @@ class TokenRequest(BaseModel):
     # base64url of a 64-byte Ed25519 signature (86 characters); checked exactly by
     # challenge.verify_challenge, only bounded here.
     signature: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+
+
+# --- Key rotation and revocation (modules/01 section 6.5) -----------------------------------
+
+
+class AgentKeyAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    public_key: Annotated[dict[str, Any], Field(min_length=1, max_length=16)]
+
+
+class AgentKeyRetireRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class AgentRevokeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    reason: Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=_DISPLAY)]

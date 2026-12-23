@@ -133,13 +133,18 @@ class RequestAuthenticator:
                 signature_algorithm=algorithms.ED25519, key_resolver=_Resolver(key)
             )
             try:
-                (result,) = verifier.verify(request, max_age=None)
+                results = verifier.verify(request, max_age=None)
             except _UnboundKey as exc:
                 raise IdentityError(
                     "KEY_NOT_BOUND", "Signature key does not match credential"
                 ) from exc
             except HTTPMessageSignaturesException as exc:
                 raise IdentityError("SIGNATURE_INVALID", "Invalid request signature") from exc
+            if len(results) != 1:
+                raise IdentityError(
+                    "SIGNATURE_INVALID", "Exactly one request signature is required"
+                )
+            result = results[0]
             if result.parameters.get("alg") != "ed25519":
                 raise IdentityError("SIGNATURE_MISSING", "Signed Ed25519 algorithm is required")
             if not {f'"{name}"' for name in required} <= result.covered_components.keys():

@@ -198,6 +198,65 @@ class _Store:
         )
         return AgentView(agent, tuple(keys))
 
+    async def get_agent_locked(
+        self, agent_id: str, *, lock: LockMode = "update"
+    ) -> AgentView | None:
+        self._db.locks.append((agent_id, lock))
+        return await self.get_agent(agent_id)
+
+    async def add_agent_key(self, key: AgentKeyRecord) -> None:
+        if any(k.thumbprint == key.thumbprint for k in self._view("keys").values()):
+            raise IdentityError("CONFLICT", "Public key is already registered")
+        self._staged["keys"][key.key_id] = key
+
+    async def retire_agent_key(
+        self, agent_id: str, key_id: str, *, retired_at: datetime
+    ) -> AgentKeyRecord | None:
+        key = self._view("keys").get(key_id)
+        if key is None or key.agent_id != agent_id or key.status != "ACTIVE":
+            return None
+        updated = dataclasses.replace(key, status="RETIRED", retired_at=retired_at)
+        self._staged["keys"][key_id] = updated
+        return updated
+
+    async def revoke_agent(
+        self, agent_id: str, *, revoked_at: datetime, reason: str
+    ) -> tuple[AgentRecord, tuple[str, ...]] | None:
+        agent = self._view("agents").get(agent_id)
+        if agent is None:
+            return None
+        updated_agent = dataclasses.replace(
+            agent, status="REVOKED", revoked_at=revoked_at, revoked_reason=reason
+        )
+        self._staged["agents"][agent_id] = updated_agent
+        revoked_ids: list[str] = []
+        for k in self._view("keys").values():
+            if k.agent_id == agent_id and k.status != "REVOKED":
+                self._staged["keys"][k.key_id] = dataclasses.replace(
+                    k, status="REVOKED", retired_at=k.retired_at or revoked_at
+                )
+                revoked_ids.append(k.key_id)
+        return updated_agent, tuple(sorted(revoked_ids))
+
+    async def list_revocations(
+        self, *, since: datetime | None
+    ) -> tuple[list[AgentRecord], list[AgentKeyRecord]]:
+        agents = [
+            a
+            for a in self._view("agents").values()
+            if a.status == "REVOKED"
+            and (since is None or (a.revoked_at is not None and a.revoked_at >= since))
+        ]
+        agents.sort(key=lambda a: (a.revoked_at or a.created_at, a.agent_id))
+        keys = [
+            k
+            for k in self._view("keys").values()
+            if k.status in {"REVOKED", "RETIRED"}
+            and (since is None or (k.retired_at or k.created_at) >= since)
+        ]
+        keys.sort(key=lambda k: (k.created_at, k.key_id))
+        return agents, keys
+
     async def get_agent_key(
         self, agent_id: str, key_id: str, *, lock: LockMode = None
     ) -> tuple[AgentRecord, AgentKeyRecord] | None:

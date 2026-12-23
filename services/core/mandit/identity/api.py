@@ -30,7 +30,10 @@ from ulid import ULID
 from .credentials import CredentialService, challenge_invalid
 from .schemas import (
     ID_PATTERN,
+    AgentKeyAddRequest,
+    AgentKeyRetireRequest,
     AgentRegistration,
+    AgentRevokeRequest,
     AgentView,
     ChallengeRequest,
     IdentityError,
@@ -219,7 +222,20 @@ async def _handle_credential(
     return await _run(request, guarded, NO_STORE)
 
 
-ID_KIND = {"op": "Operator", "agt": "Agent"}
+ID_KIND = {"op": "Operator", "agt": "Agent", "akey": "Agent key"}
+
+
+async def _handle_public_registry(
+    request: Request,
+    service: RegistrationService | None,
+    action: Callable[[RegistrationService], Awaitable[Result]],
+) -> JSONResponse:
+    async def guarded() -> Result:
+        if service is None:
+            raise IdentityError("DEPENDENCY_UNAVAILABLE", "Identity registry is not configured")
+        return await action(service)
+
+    return await _run(request, guarded)
 
 
 def _checked_id(kind: str, value: str) -> str:
@@ -384,3 +400,114 @@ async def issue_token(agent_id: str, request: Request, service: CredentialDep) -
         }
 
     return await _handle_credential(request, service, action)
+
+
+@router.post("/v1/agents/{agent_id}/keys", status_code=201)
+async def add_agent_key(
+    agent_id: str, request: Request, principal: PrincipalDep, service: ServiceDep
+) -> JSONResponse:
+    async def action(svc: RegistrationService, who: Principal) -> Result:
+        body = await _parse(request, AgentKeyAddRequest)
+        key = await svc.add_agent_key(who, _checked_id("agt", agent_id), body)
+        return 201, {
+            "key_id": key.key_id,
+            "key_thumbprint": key.thumbprint,
+            "status": key.status,
+        }
+
+    return await _handle(request, principal, service, action)
+
+
+@router.post("/v1/agents/{agent_id}/keys/{key_id}/retire")
+async def retire_agent_key(
+    agent_id: str,
+    key_id: str,
+    request: Request,
+    principal: PrincipalDep,
+    service: ServiceDep,
+) -> JSONResponse:
+    async def action(svc: RegistrationService, who: Principal) -> Result:
+        await _parse(request, AgentKeyRetireRequest)
+        key = await svc.retire_agent_key(
+            who, _checked_id("agt", agent_id), _checked_id("akey", key_id)
+        )
+        return 200, {"key_id": key.key_id, "status": key.status}
+
+    return await _handle(request, principal, service, action)
+
+
+@router.post("/v1/agents/{agent_id}/revoke")
+async def revoke_agent(
+    agent_id: str, request: Request, principal: PrincipalDep, service: ServiceDep
+) -> JSONResponse:
+    async def action(svc: RegistrationService, who: Principal) -> Result:
+        body = await _parse(request, AgentRevokeRequest)
+        agent = await svc.revoke_agent(who, _checked_id("agt", agent_id), body)
+        assert agent.revoked_at is not None
+        return 200, {
+            "agent_id": agent.agent_id,
+            "status": agent.status,
+            "revoked_at": timestamp(agent.revoked_at),
+        }
+
+    return await _handle(request, principal, service, action)
+
+
+@router.get("/.well-known/mandit/agents/{agent_id}.jwks")
+async def get_agent_jwks(
+    agent_id: str, request: Request, service: ServiceDep
+) -> JSONResponse:
+    async def action(svc: RegistrationService) -> Result:
+        view = await svc.get_directory(_checked_id("agt", agent_id))
+        return 200, {
+            "agent_id": view.agent.agent_id,
+            "operator_id": view.agent.operator_id,
+            "status": view.agent.status,
+            "keys": [
+                {"kid": key.key_id, **key.jwk, "status": key.status}
+                for key in view.keys
+            ],
+        }
+
+    return await _handle_public_registry(request, service, action)
+
+
+@router.get("/v1/revocations")
+async def list_revocations(
+    request: Request, service: ServiceDep, since: str | None = None
+) -> JSONResponse:
+    async def action(svc: RegistrationService) -> Result:
+        parsed_since: datetime | None = None
+        if since is not None:
+            try:
+                parsed_since = datetime.fromisoformat(since)
+            except ValueError:
+                raise IdentityError("VALIDATION_ERROR", "Invalid since timestamp") from None
+            if parsed_since.tzinfo is None or parsed_since.utcoffset() is None:
+                raise IdentityError("VALIDATION_ERROR", "Timestamp must include timezone")
+        agents, keys, as_of = await svc.get_revocations(since=parsed_since)
+        return 200, {
+            "agents": [
+                {
+                    "agent_id": a.agent_id,
+                    "operator_id": a.operator_id,
+                    "status": a.status,
+                    "revoked_at": None if a.revoked_at is None else timestamp(a.revoked_at),
+                    "reason": a.revoked_reason,
+                }
+                for a in agents
+            ],
+            "keys": [
+                {
+                    "key_id": k.key_id,
+                    "agent_id": k.agent_id,
+                    "key_thumbprint": k.thumbprint,
+                    "status": k.status,
+                    "retired_at": None if k.retired_at is None else timestamp(k.retired_at),
+                }
+                for k in keys
+            ],
+            "as_of": timestamp(as_of),
+        }
+
+    return await _handle_public_registry(request, service, action)

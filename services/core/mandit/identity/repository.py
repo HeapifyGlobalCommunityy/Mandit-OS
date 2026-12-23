@@ -60,6 +60,28 @@ class RegistrationStore(Protocol):
 
     async def get_agent(self, agent_id: str) -> AgentView | None: ...
 
+    # --- Key rotation, revocation and directory (R5) ---
+
+    async def get_agent_locked(
+        self, agent_id: str, *, lock: LockMode = "update"
+    ) -> AgentView | None: ...
+
+    async def add_agent_key(self, key: AgentKeyRecord) -> None:
+        """Raises IdentityError("CONFLICT") if the key thumbprint is already registered."""
+        ...
+
+    async def retire_agent_key(
+        self, agent_id: str, key_id: str, *, retired_at: datetime
+    ) -> AgentKeyRecord | None: ...
+
+    async def revoke_agent(
+        self, agent_id: str, *, revoked_at: datetime, reason: str
+    ) -> tuple[AgentRecord, tuple[str, ...]] | None: ...
+
+    async def list_revocations(
+        self, *, since: datetime | None
+    ) -> tuple[list[AgentRecord], list[AgentKeyRecord]]: ...
+
     # --- Credential issuance (R3) ---
 
     async def get_agent_key(
@@ -213,6 +235,95 @@ class SqlRegistrationStore:
             .order_by(AgentKeyRow.created_at, AgentKeyRow.key_id)
         )
         return AgentView(_agent(row), tuple(_key(k) for k in keys.scalars()))
+
+    async def get_agent_locked(
+        self, agent_id: str, *, lock: LockMode = "update"
+    ) -> AgentView | None:
+        query = select(AgentRow).where(AgentRow.agent_id == agent_id)
+        if lock is not None:
+            query = query.with_for_update(read=lock == "share")
+        row = (await self._session.execute(query)).scalar_one_or_none()
+        if row is None:
+            return None
+        keys_query = (
+            select(AgentKeyRow)
+            .where(AgentKeyRow.agent_id == agent_id)
+            .order_by(AgentKeyRow.created_at, AgentKeyRow.key_id)
+        )
+        if lock is not None:
+            keys_query = keys_query.with_for_update(read=lock == "share")
+        keys = await self._session.execute(keys_query)
+        return AgentView(_agent(row), tuple(_key(k) for k in keys.scalars()))
+
+    async def add_agent_key(self, key: AgentKeyRecord) -> None:
+        try:
+            self._session.add(AgentKeyRow(**key.__dict__))
+            await self._session.flush()
+        except IntegrityError as exc:
+            if getattr(exc.orig, "sqlstate", None) == UNIQUE_VIOLATION:
+                raise IdentityError("CONFLICT", "Public key is already registered") from exc
+            raise
+
+    async def retire_agent_key(
+        self, agent_id: str, key_id: str, *, retired_at: datetime
+    ) -> AgentKeyRecord | None:
+        stmt = (
+            update(AgentKeyRow)
+            .where(
+                AgentKeyRow.agent_id == agent_id,
+                AgentKeyRow.key_id == key_id,
+                AgentKeyRow.status == "ACTIVE",
+            )
+            .values(status="RETIRED", retired_at=retired_at)
+            .returning(AgentKeyRow)
+            .execution_options(synchronize_session=False)
+        )
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        return None if row is None else _key(row)
+
+    async def revoke_agent(
+        self, agent_id: str, *, revoked_at: datetime, reason: str
+    ) -> tuple[AgentRecord, tuple[str, ...]] | None:
+        agent_stmt = (
+            update(AgentRow)
+            .where(AgentRow.agent_id == agent_id)
+            .values(status="REVOKED", revoked_at=revoked_at, revoked_reason=reason)
+            .returning(AgentRow)
+            .execution_options(synchronize_session=False)
+        )
+        agent_row = (await self._session.execute(agent_stmt)).scalar_one_or_none()
+        if agent_row is None:
+            return None
+        key_stmt = (
+            update(AgentKeyRow)
+            .where(AgentKeyRow.agent_id == agent_id, AgentKeyRow.status != "REVOKED")
+            .values(
+                status="REVOKED",
+                retired_at=func.coalesce(AgentKeyRow.retired_at, revoked_at),
+            )
+            .returning(AgentKeyRow.key_id)
+            .execution_options(synchronize_session=False)
+        )
+        revoked_keys = tuple((await self._session.execute(key_stmt)).scalars().all())
+        return _agent(agent_row), revoked_keys
+
+    async def list_revocations(
+        self, *, since: datetime | None
+    ) -> tuple[list[AgentRecord], list[AgentKeyRecord]]:
+        agent_stmt = select(AgentRow).where(AgentRow.status == "REVOKED")
+        if since is not None:
+            agent_stmt = agent_stmt.where(AgentRow.revoked_at >= since)
+        agent_stmt = agent_stmt.order_by(AgentRow.revoked_at, AgentRow.agent_id)
+        agents = [_agent(r) for r in (await self._session.execute(agent_stmt)).scalars()]
+
+        key_stmt = select(AgentKeyRow).where(AgentKeyRow.status.in_(("REVOKED", "RETIRED")))
+        if since is not None:
+            key_stmt = key_stmt.where(
+                func.coalesce(AgentKeyRow.retired_at, AgentKeyRow.created_at) >= since
+            )
+        key_stmt = key_stmt.order_by(AgentKeyRow.created_at, AgentKeyRow.key_id)
+        keys = [_key(r) for r in (await self._session.execute(key_stmt)).scalars()]
+        return agents, keys
 
     async def get_agent_key(
         self, agent_id: str, key_id: str, *, lock: LockMode = None

@@ -179,3 +179,14 @@ def test_http_routes_require_signed_requests(auth, monkeypatch, path):
     assert response.status_code == 200, response.text
     repeated = client.post(request.url, headers=request.headers, content=request.body)
     assert repeated.status_code == 401 and repeated.json()["error"]["code"] == "NONCE_REPLAYED"
+
+
+def test_multiple_signatures_rejected_as_signature_invalid(auth, monkeypatch):
+    monkeypatch.setattr(
+        "mandit.identity.request_auth._Verifier.verify",
+        lambda self, req, max_age=None: [SimpleNamespace(), SimpleNamespace()],
+    )
+    with pytest.raises(IdentityError) as rejected:
+        asyncio.run(auth.verifier.verify_request(auth.signed()))
+    assert rejected.value.code == "SIGNATURE_INVALID"
+    assert auth.audit.await_args.args[0] == "SIGNATURE_INVALID"

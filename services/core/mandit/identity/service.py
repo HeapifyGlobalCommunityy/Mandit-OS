@@ -21,9 +21,11 @@ from .ids import new_id
 from .keys import base64url, jwk_thumbprint, public_key_from_jwk
 from .repository import UnitOfWork
 from .schemas import (
+    AgentKeyAddRequest,
     AgentKeyRecord,
     AgentRecord,
     AgentRegistration,
+    AgentRevokeRequest,
     AgentView,
     IdentityError,
     OperatorRecord,
@@ -232,3 +234,121 @@ class RegistrationService:
         ):
             raise _not_found("Agent")
         return view
+
+    # --- Key rotation, revocation and directory (R5) ----------------------------------
+
+    async def add_agent_key(
+        self, principal: Principal, agent_id: str, request: AgentKeyAddRequest
+    ) -> AgentKeyRecord:
+        public_key = public_key_from_jwk(request.public_key)
+        jwk = {"kty": "OKP", "crv": "Ed25519", "x": base64url(public_key.public_bytes_raw())}
+        thumbprint = jwk_thumbprint(jwk)
+        now = self._clock()
+        async with self._unit_of_work() as uow:
+            view = await uow.store.get_agent_locked(agent_id, lock="update")
+            if view is None or principal.kind != "USER" or not principal.acts_for(
+                view.agent.operator_id
+            ):
+                raise _not_found("Agent")
+            if view.agent.status != "ACTIVE":
+                raise IdentityError("AGENT_REVOKED", "Agent is revoked")
+            operator = await uow.store.get_operator(view.agent.operator_id, lock="share")
+            if operator is None or operator.status != "VERIFIED":
+                raise IdentityError("OPERATOR_NOT_VERIFIED", "Operator is not verified")
+            key = AgentKeyRecord(
+                key_id=new_id("akey"),
+                agent_id=agent_id,
+                jwk=jwk,
+                thumbprint=thumbprint,
+                status="ACTIVE",
+                created_at=now,
+            )
+            await uow.store.add_agent_key(key)
+            await uow.events.emit(
+                transaction_id=None,
+                event_type=events.AGENT_KEY_ADDED,
+                producer=events.PRODUCER,
+                actor=_actor(principal),
+                refs={"agent_id": agent_id},
+                payload={"key_id": key.key_id, "key_thumbprint": key.thumbprint},
+            )
+            await uow.commit()
+        return key
+
+    async def retire_agent_key(
+        self, principal: Principal, agent_id: str, key_id: str
+    ) -> AgentKeyRecord:
+        async with self._unit_of_work() as uow:
+            view = await uow.store.get_agent_locked(agent_id, lock="update")
+            if view is None or principal.kind != "USER" or not principal.acts_for(
+                view.agent.operator_id
+            ):
+                raise _not_found("Agent")
+            existing = next((k for k in view.keys if k.key_id == key_id), None)
+            if existing is None:
+                raise _not_found("Agent key")
+            if view.agent.status != "ACTIVE":
+                raise IdentityError("AGENT_REVOKED", "Agent is revoked")
+            if existing.status == "RETIRED":
+                return existing
+            if existing.status != "ACTIVE":
+                raise IdentityError("CONFLICT", f"Agent key is {existing.status}")
+            updated = await uow.store.retire_agent_key(agent_id, key_id, retired_at=self._clock())
+            if updated is None:
+                raise IdentityError("CONFLICT", "Agent key cannot be retired")
+            await uow.events.emit(
+                transaction_id=None,
+                event_type=events.AGENT_KEY_RETIRED,
+                producer=events.PRODUCER,
+                actor=_actor(principal),
+                refs={"agent_id": agent_id},
+                payload={"key_id": key_id},
+            )
+            await uow.commit()
+        return updated
+
+    async def revoke_agent(
+        self, principal: Principal, agent_id: str, request: AgentRevokeRequest
+    ) -> AgentRecord:
+        async with self._unit_of_work() as uow:
+            view = await uow.store.get_agent_locked(agent_id, lock="update")
+            if view is None or principal.kind != "USER" or not principal.acts_for(
+                view.agent.operator_id
+            ):
+                raise _not_found("Agent")
+            if view.agent.status == "REVOKED":
+                return view.agent
+            revoked = await uow.store.revoke_agent(
+                agent_id, revoked_at=self._clock(), reason=request.reason
+            )
+            if revoked is None:
+                raise _not_found("Agent")
+            agent, revoked_keys = revoked
+            await uow.events.emit(
+                transaction_id=None,
+                event_type=events.AGENT_REVOKED,
+                producer=events.PRODUCER,
+                actor=_actor(principal),
+                refs={"agent_id": agent_id},
+                payload={
+                    "reason": request.reason,
+                    "revoked_by": principal.id,
+                    "keys_revoked": list(revoked_keys),
+                },
+            )
+            await uow.commit()
+        return agent
+
+    async def get_directory(self, agent_id: str) -> AgentView:
+        async with self._unit_of_work() as uow:
+            view = await uow.store.get_agent(agent_id)
+        if view is None:
+            raise _not_found("Agent")
+        return view
+
+    async def get_revocations(
+        self, *, since: datetime | None = None
+    ) -> tuple[list[AgentRecord], list[AgentKeyRecord], datetime]:
+        async with self._unit_of_work() as uow:
+            agents, keys = await uow.store.list_revocations(since=since)
+        return agents, keys, self._clock()
