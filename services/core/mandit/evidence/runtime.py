@@ -18,6 +18,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,12 +34,20 @@ from mandit.common.crypto import Ed25519Signer, b64url_decode
 from mandit.evidence import api as evidence_api
 from mandit.evidence.api import EvidenceCaller
 from mandit.evidence.keys import (
+    DEFAULT_SERVICE_AUDIENCE,
+    DEFAULT_SERVICE_KEY_ID,
     LEDGER_KEY_ID_ENV,
     LEDGER_PUBLIC_KEY_ENV,
     LEDGER_PUBLIC_KEYS_ENV,
     LEDGER_SIGNING_KEY_ENV,
+    LEGACY_SERVICE_PUBLIC_KEYS_ENV,
+    SERVICE_AUDIENCE_ENV,
+    SERVICE_KEY_ID_ENV,
+    SERVICE_PUBLIC_KEY_ENV,
+    SERVICE_PUBLIC_KEYS_ENV,
     load_ledger_signer_from_env,
     parse_public_key_map_from_env,
+    parse_service_issuer_keys_from_env,
 )
 from mandit.evidence.outbox import OutboxDrainer
 from mandit.evidence.service import LedgerService
@@ -46,29 +55,6 @@ from mandit.identity.schemas import AgentContext
 from mandit.tokens.service_auth import ServiceAuthError, ServiceAuthVerifier
 
 logger = logging.getLogger(__name__)
-
-SERVICE_PUBLIC_KEYS_ENV = "MANDIT_EVIDENCE_SERVICE_PUBLIC_KEYS"
-LEGACY_SERVICE_PUBLIC_KEYS_ENV = "MANDIT_SERVICE_PUBLIC_KEYS"
-SERVICE_PUBLIC_KEY_ENV = "MANDIT_SERVICE_PUBLIC_KEY"
-SERVICE_KEY_ID_ENV = "MANDIT_SERVICE_KEY_ID"
-SERVICE_AUDIENCE_ENV = "MANDIT_SERVICE_AUDIENCE"
-SERVICE_TRUSTED_ISSUERS_ENV = "MANDIT_SERVICE_TRUSTED_ISSUERS"
-
-DEFAULT_SERVICE_KEY_ID = "mandit-service-2026-11"
-DEFAULT_SERVICE_AUDIENCE = "mandit-core"
-DEFAULT_TRUSTED_SERVICE_ISSUERS: frozenset[str] = frozenset(
-    {
-        "mandit-core",
-        "evidence",
-        "gateway",
-        "identity",
-        "mandates",
-        "safety",
-        "grounding",
-        "policy",
-        "payments",
-    }
-)
 
 UserVerifier = Callable[[str], EvidenceCaller | None | Awaitable[EvidenceCaller | None]]
 AgentVerifier = Callable[[Request], Awaitable[AgentContext | None]]
@@ -95,8 +81,8 @@ def normalize_async_db_url(url: str) -> str:
 
 def load_service_auth_verifier_from_env(
     environ: Mapping[str, str] = os.environ,
-) -> tuple[ServiceAuthVerifier, frozenset[str]]:
-    """Build a fail-closed `ServiceAuthVerifier` and trusted issuer allowlist from env."""
+) -> tuple[ServiceAuthVerifier, dict[str, frozenset[str]]]:
+    """Build a fail-closed `ServiceAuthVerifier` and explicit `issuer -> key_ids` bindings."""
     trusted_keys = parse_public_key_map_from_env(
         environ,
         json_env=SERVICE_PUBLIC_KEYS_ENV,
@@ -106,18 +92,20 @@ def load_service_auth_verifier_from_env(
         fallback_json_env=LEGACY_SERVICE_PUBLIC_KEYS_ENV,
     )
     audience = (environ.get(SERVICE_AUDIENCE_ENV) or DEFAULT_SERVICE_AUDIENCE).strip()
-    raw_issuers = environ.get(SERVICE_TRUSTED_ISSUERS_ENV, "").strip()
-    if raw_issuers:
-        issuers = frozenset(part.strip() for part in raw_issuers.split(",") if part.strip())
-    else:
-        issuers = DEFAULT_TRUSTED_SERVICE_ISSUERS
+    issuer_keys = parse_service_issuer_keys_from_env(environ)
+
+    bound: dict[str, frozenset[str]] = {}
+    for iss, kids in issuer_keys.items():
+        authorized = frozenset(kid for kid in kids if kid in trusted_keys)
+        if authorized:
+            bound[iss] = authorized
 
     verifier = ServiceAuthVerifier(
         trusted_keys=trusted_keys,
         default_issuer="mandit-core",
         default_audience=audience,
     )
-    return verifier, issuers
+    return verifier, bound
 
 
 def _peek_service_issuer(auth_header: str) -> str | None:
@@ -186,7 +174,7 @@ class EvidenceRuntime:
         ledger_service: LedgerService | None = None,
         ledger_signer: Ed25519Signer | None = None,
         service_verifier: ServiceAuthVerifier | None = None,
-        service_trusted_issuers: frozenset[str] = DEFAULT_TRUSTED_SERVICE_ISSUERS,
+        service_issuer_keys: Mapping[str, AbstractSet[str]] | None = None,
         agent_verifier: AgentVerifier | None = None,
         user_verifier: UserVerifier | None = None,
         outbox_poll_interval: float = 0.25,
@@ -196,7 +184,11 @@ class EvidenceRuntime:
         self.ledger_service = ledger_service
         self.ledger_signer = ledger_signer
         self.service_verifier = service_verifier or ServiceAuthVerifier()
-        self.service_trusted_issuers = service_trusted_issuers
+        self.service_issuer_keys: dict[str, frozenset[str]] = {
+            str(iss): frozenset(str(kid) for kid in kids)
+            for iss, kids in (service_issuer_keys or {}).items()
+            if iss and kids
+        }
         self.agent_verifier = agent_verifier
         self.user_verifier = user_verifier
         self.outbox_poll_interval = outbox_poll_interval
@@ -242,7 +234,7 @@ class EvidenceRuntime:
             if ledger_signer is not None:
                 ledger_service = LedgerService.from_env(environ)
 
-        service_verifier, trusted_issuers = load_service_auth_verifier_from_env(environ)
+        service_verifier, service_issuer_keys = load_service_auth_verifier_from_env(environ)
         resolved_agent_verifier = agent_verifier or _build_env_agent_verifier(environ)
 
         return cls(
@@ -251,7 +243,7 @@ class EvidenceRuntime:
             ledger_service=ledger_service,
             ledger_signer=ledger_signer,
             service_verifier=service_verifier,
-            service_trusted_issuers=trusted_issuers,
+            service_issuer_keys=service_issuer_keys,
             agent_verifier=resolved_agent_verifier,
             user_verifier=user_verifier,
             outbox_poll_interval=outbox_poll_interval,
@@ -327,7 +319,7 @@ class EvidenceRuntime:
 
         if scheme == "Service":
             iss = _peek_service_issuer(stripped)
-            if iss is None or iss not in self.service_trusted_issuers:
+            if iss is None or iss not in self.service_issuer_keys:
                 return None
             try:
                 claims = self.service_verifier.verify_service_jwt(
@@ -336,6 +328,9 @@ class EvidenceRuntime:
                     expected_aud=self.service_verifier.default_audience,
                 )
             except ServiceAuthError:
+                return None
+            authorized_kids = self.service_issuer_keys.get(claims.iss, frozenset())
+            if claims.key_id not in authorized_kids:
                 return None
             return EvidenceCaller(kind="SERVICE", id=claims.iss)
 

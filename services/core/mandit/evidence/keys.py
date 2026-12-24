@@ -24,6 +24,17 @@ LEDGER_PUBLIC_KEY_ENV = "MANDIT_LEDGER_PUBLIC_KEY"
 LEDGER_PUBLIC_KEYS_ENV = "MANDIT_LEDGER_PUBLIC_KEYS"
 ALLOWED_BUNDLE_KEY_COMPONENTS: frozenset[str] = frozenset({"policy", "token", "kya"})
 
+SERVICE_PUBLIC_KEYS_ENV = "MANDIT_EVIDENCE_SERVICE_PUBLIC_KEYS"
+LEGACY_SERVICE_PUBLIC_KEYS_ENV = "MANDIT_SERVICE_PUBLIC_KEYS"
+SERVICE_PUBLIC_KEY_ENV = "MANDIT_SERVICE_PUBLIC_KEY"
+SERVICE_KEY_ID_ENV = "MANDIT_SERVICE_KEY_ID"
+SERVICE_ISSUER_KEYS_ENV = "MANDIT_EVIDENCE_SERVICE_ISSUER_KEYS"
+LEGACY_SERVICE_ISSUER_KEYS_ENV = "MANDIT_SERVICE_ISSUER_KEYS"
+SERVICE_ISSUER_ENV = "MANDIT_SERVICE_ISSUER"
+SERVICE_AUDIENCE_ENV = "MANDIT_SERVICE_AUDIENCE"
+DEFAULT_SERVICE_KEY_ID = "mandit-service-2026-11"
+DEFAULT_SERVICE_AUDIENCE = "mandit-core"
+
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 COMPONENT_PUBLIC_KEY_SPECS: tuple[tuple[str, str, str, str, str], ...] = (
@@ -192,6 +203,60 @@ def load_component_public_keys_from_env(
         if loaded:
             out[component] = loaded
     return out
+
+
+def parse_service_issuer_keys_from_env(
+    environ: Mapping[str, str] = os.environ,
+) -> dict[str, frozenset[str]]:
+    """Load explicit `issuer -> frozenset(authorized_key_ids)` bindings from env."""
+    raw_map = environ.get(SERVICE_ISSUER_KEYS_ENV, "").strip()
+    active_env = SERVICE_ISSUER_KEYS_ENV
+    if not raw_map:
+        raw_map = environ.get(LEGACY_SERVICE_ISSUER_KEYS_ENV, "").strip()
+        active_env = LEGACY_SERVICE_ISSUER_KEYS_ENV
+
+    bindings: dict[str, set[str]] = {}
+    if raw_map:
+        try:
+            parsed = json.loads(raw_map)
+        except json.JSONDecodeError as exc:
+            raise LedgerConfigurationError(f"{active_env} must be a valid JSON object") from exc
+        if not isinstance(parsed, dict):
+            raise LedgerConfigurationError(
+                f"{active_env} must map issuer strings to key_id strings or lists"
+            )
+        for iss, kids_val in parsed.items():
+            if not isinstance(iss, str) or not iss.strip():
+                raise LedgerConfigurationError(
+                    f"{active_env} issuer keys must be non-empty strings"
+                )
+            if isinstance(kids_val, str):
+                kids_list = [kids_val]
+            elif isinstance(kids_val, list) and all(isinstance(k, str) for k in kids_val):
+                kids_list = kids_val
+            else:
+                raise LedgerConfigurationError(
+                    f"{active_env}[{iss}] must be a key_id string or list of key_id strings"
+                )
+            validated = {
+                validate_key_id(k.strip(), f"{active_env}[{iss}]") for k in kids_list if k.strip()
+            }
+            if not validated:
+                raise LedgerConfigurationError(
+                    f"{active_env}[{iss}] must contain at least one key_id"
+                )
+            bindings.setdefault(iss.strip(), set()).update(validated)
+
+    single_pub = environ.get(SERVICE_PUBLIC_KEY_ENV, "").strip()
+    single_iss = environ.get(SERVICE_ISSUER_ENV, "").strip()
+    if single_pub and single_iss:
+        kid = validate_key_id(
+            (environ.get(SERVICE_KEY_ID_ENV) or DEFAULT_SERVICE_KEY_ID).strip(),
+            SERVICE_KEY_ID_ENV,
+        )
+        bindings.setdefault(single_iss, set()).add(kid)
+
+    return {iss: frozenset(kids) for iss, kids in bindings.items()}
 
 
 def export_public_key_map_b64(

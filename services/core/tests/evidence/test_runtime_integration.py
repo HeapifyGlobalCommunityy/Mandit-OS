@@ -182,7 +182,7 @@ def test_runtime_service_auth_untrusted_headers_and_outbox_lifespan() -> None:
         ledger_service=ledger_svc,
         ledger_signer=ledger_signer,
         service_verifier=verifier,
-        service_trusted_issuers=frozenset({"gateway", "payments"}),
+        service_issuer_keys={"gateway": frozenset({"svc-key-1"})},
         agent_verifier=_agent_verifier,
         user_verifier=_user_verifier,
         outbox_poll_interval=0.02,
@@ -364,6 +364,89 @@ def test_runtime_from_env_fail_closed_and_malformed_config_rejected() -> None:
     assert set(rotated["kya"]) == {"kya-main"}
     with pytest.raises(LedgerConfigurationError):
         load_component_public_keys_from_env({"MANDIT_POLICY_PUBLIC_KEYS": "[]"})
+
+
+def test_service_jwt_issuer_bound_to_authorized_key_id() -> None:
+    gw_priv = ed25519.Ed25519PrivateKey.generate()
+    pay_priv = ed25519.Ed25519PrivateKey.generate()
+    gw_pub = b64url_encode(gw_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+    pay_pub = b64url_encode(pay_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+
+    # Public keys without explicit issuer->key bindings fail closed
+    unbound_rt = EvidenceRuntime.from_env(
+        {"MANDIT_SERVICE_PUBLIC_KEYS": json.dumps({"gw-k1": gw_pub})}
+    )
+    assert unbound_rt.service_issuer_keys == {}
+    gw_jwt = _make_service_jwt(gw_priv, kid="gw-k1", iss="gateway")
+
+    engine, sync_sm = _sqlite_sync_and_async_factory()
+    ledger_signer = Ed25519Signer(key_id=MANDIT_LEDGER_KEY_ID)
+    ledger_svc = LedgerService(signer=ledger_signer)
+
+    unbound_app = create_devserver_app(runtime=unbound_rt)
+    assert (
+        TestClient(unbound_app)
+        .get("/v1/ledger/verify", headers={"Authorization": f"Service {gw_jwt}"})
+        .status_code
+        == 401
+    )
+
+    # Configured issuer->kid binding rejects cross-service key impersonation
+    rt = EvidenceRuntime.from_env(
+        {
+            "MANDIT_SERVICE_PUBLIC_KEYS": json.dumps({"gw-k1": gw_pub, "pay-k1": pay_pub}),
+            "MANDIT_SERVICE_ISSUER_KEYS": json.dumps(
+                {"gateway": ["gw-k1"], "payments": ["pay-k1"]}
+            ),
+        }
+    )
+    rt.session_factory = lambda: _AsyncSessionShim(sync_sm)  # type: ignore[arg-type]
+    rt.ledger_service = ledger_svc
+    rt.ledger_signer = ledger_signer
+
+    app = create_devserver_app(runtime=rt)
+    client = TestClient(app)
+    try:
+        # Legitimate binding succeeds
+        assert (
+            client.get(
+                "/v1/ledger/verify",
+                headers={"Authorization": f"Service {gw_jwt}"},
+            ).status_code
+            == 200
+        )
+
+        # Cross-service substitution: gateway key tries to claim iss="payments" -> 401!
+        impersonate_payments = _make_service_jwt(gw_priv, kid="gw-k1", iss="payments")
+        assert (
+            client.get(
+                "/v1/ledger/verify",
+                headers={"Authorization": f"Service {impersonate_payments}"},
+            ).status_code
+            == 401
+        )
+
+        # Payments key tries to claim iss="gateway" -> 401!
+        impersonate_gw = _make_service_jwt(pay_priv, kid="pay-k1", iss="gateway")
+        assert (
+            client.get(
+                "/v1/ledger/verify",
+                headers={"Authorization": f"Service {impersonate_gw}"},
+            ).status_code
+            == 401
+        )
+
+        # Unknown issuer / unbound key -> 401
+        unknown_iss = _make_service_jwt(gw_priv, kid="gw-k1", iss="policy")
+        assert (
+            client.get(
+                "/v1/ledger/verify",
+                headers={"Authorization": f"Service {unknown_iss}"},
+            ).status_code
+            == 401
+        )
+    finally:
+        engine.dispose()
 
 
 def test_db_level_pagination_tiebreaker_merchant_filter_and_chain_status() -> None:
