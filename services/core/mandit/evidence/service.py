@@ -12,9 +12,7 @@ Implements PR #1 (Gate G1) and PR #3:
 
 import copy
 import inspect
-import json
 import os
-import re
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -32,7 +30,31 @@ from mandit.common.crypto import (
     Ed25519Signer,
     b64url_decode,
     b64url_encode,
-    decode_fixed_base64url,
+)
+from mandit.evidence.keys import (
+    ALLOWED_BUNDLE_KEY_COMPONENTS,
+    export_public_key_map_b64,
+    load_component_public_keys_from_env,
+    load_ledger_public_keys_from_env,
+    load_ledger_signer_from_env,
+)
+from mandit.evidence.keys import (
+    LEDGER_KEY_ID_ENV as LEDGER_KEY_ID_ENV,
+)
+from mandit.evidence.keys import (
+    LEDGER_PUBLIC_KEY_ENV as LEDGER_PUBLIC_KEY_ENV,
+)
+from mandit.evidence.keys import (
+    LEDGER_PUBLIC_KEYS_ENV as LEDGER_PUBLIC_KEYS_ENV,
+)
+from mandit.evidence.keys import (
+    LEDGER_SIGNING_KEY_ENV as LEDGER_SIGNING_KEY_ENV,
+)
+from mandit.evidence.keys import (
+    MANDIT_LEDGER_KEY_ID as MANDIT_LEDGER_KEY_ID,
+)
+from mandit.evidence.keys import (
+    LedgerConfigurationError as LedgerConfigurationError,
 )
 from mandit.evidence.models import (
     LedgerEventModel,
@@ -55,23 +77,11 @@ from mandit.evidence.schemas import (
 from mandit.identity.schemas import AgentContext
 
 GENESIS = "sha256:" + "0" * 64
-MANDIT_LEDGER_KEY_ID = "mandit-ledger-2026-11"
-LEDGER_SIGNING_KEY_ENV = "MANDIT_LEDGER_SIGNING_KEY"
-LEDGER_KEY_ID_ENV = "MANDIT_LEDGER_KEY_ID"
-LEDGER_PUBLIC_KEY_ENV = "MANDIT_LEDGER_PUBLIC_KEY"
-LEDGER_PUBLIC_KEYS_ENV = "MANDIT_LEDGER_PUBLIC_KEYS"
 LEDGER_ADVISORY_LOCK_ID = 505_001
-ALLOWED_BUNDLE_KEY_COMPONENTS: frozenset[str] = frozenset({"policy", "token", "kya"})
-
-_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 KeyResolver = (
     Mapping[str, ed25519.Ed25519PublicKey] | Callable[[str], ed25519.Ed25519PublicKey | None]
 )
-
-
-class LedgerConfigurationError(RuntimeError):
-    """Raised when required ledger signing or verification key configuration is missing/invalid."""
 
 
 class EvidenceError(RuntimeError):
@@ -115,162 +125,6 @@ class SnapshotIntegrityError(EvidenceError):
 
 class LedgerIntegrityError(EvidenceError):
     """Raised when querying the ledger hits a missing payload or broken invariant."""
-
-
-def _validate_key_id(key_id: str, env_name: str) -> str:
-    if not _KEY_ID_RE.fullmatch(key_id):
-        raise LedgerConfigurationError(f"{env_name} must be 1-64 characters of [A-Za-z0-9._-]")
-    return key_id
-
-
-def _decode_public_key(encoded: str, label: str) -> ed25519.Ed25519PublicKey:
-    try:
-        raw = decode_fixed_base64url(encoded.strip(), 32)
-        return ed25519.Ed25519PublicKey.from_public_bytes(raw)
-    except Exception as exc:
-        raise LedgerConfigurationError(
-            f"{label} must be canonical base64url of a 32-byte Ed25519 public key"
-        ) from exc
-
-
-def load_ledger_signer_from_env(environ: Mapping[str, str] = os.environ) -> Ed25519Signer:
-    """Load the persistent Ed25519 ledger signing key from configuration.
-
-    Reads `MANDIT_LEDGER_SIGNING_KEY` (canonical unpadded base64url of a 32-byte Ed25519 seed)
-    and optional `MANDIT_LEDGER_KEY_ID` (default `MANDIT_LEDGER_KEY_ID`). Fails closed with
-    `LedgerConfigurationError` if missing or malformed; never generates an ephemeral fallback.
-    """
-    key_id = _validate_key_id(
-        environ.get(LEDGER_KEY_ID_ENV) or MANDIT_LEDGER_KEY_ID,
-        LEDGER_KEY_ID_ENV,
-    )
-    encoded = environ.get(LEDGER_SIGNING_KEY_ENV, "").strip()
-    if not encoded:
-        raise LedgerConfigurationError(
-            f"{LEDGER_SIGNING_KEY_ENV} is not set; ledger signing is disabled"
-        )
-    try:
-        seed = decode_fixed_base64url(encoded, 32)
-    except ValueError as exc:
-        raise LedgerConfigurationError(
-            f"{LEDGER_SIGNING_KEY_ENV} must be canonical base64url of a 32-byte Ed25519 seed"
-        ) from exc
-    return Ed25519Signer(ed25519.Ed25519PrivateKey.from_private_bytes(seed), key_id=key_id)
-
-
-def load_ledger_public_keys_from_env(
-    environ: Mapping[str, str] = os.environ,
-) -> dict[str, ed25519.Ed25519PublicKey]:
-    """Load trusted Ed25519 ledger verification public keys indexed by key_id.
-
-    Supports:
-    - `MANDIT_LEDGER_PUBLIC_KEYS`: JSON object mapping `key_id -> base64url(32-byte raw public key)`
-    - `MANDIT_LEDGER_PUBLIC_KEY` (paired with `MANDIT_LEDGER_KEY_ID`)
-    - `MANDIT_LEDGER_SIGNING_KEY` (derives the active signer's public key)
-
-    Fails closed with `LedgerConfigurationError` if any configured key is malformed or none exist.
-    """
-    keys: dict[str, ed25519.Ed25519PublicKey] = {}
-
-    raw_map = environ.get(LEDGER_PUBLIC_KEYS_ENV, "").strip()
-    if raw_map:
-        try:
-            parsed = json.loads(raw_map)
-        except json.JSONDecodeError as exc:
-            raise LedgerConfigurationError(
-                f"{LEDGER_PUBLIC_KEYS_ENV} must be a valid JSON object"
-            ) from exc
-        if not isinstance(parsed, dict):
-            raise LedgerConfigurationError(
-                f"{LEDGER_PUBLIC_KEYS_ENV} must be a JSON object mapping key_id to public key"
-            )
-        for kid, pub_b64 in parsed.items():
-            if not isinstance(kid, str) or not isinstance(pub_b64, str):
-                raise LedgerConfigurationError(
-                    f"{LEDGER_PUBLIC_KEYS_ENV} entries must map string key_id to string public key"
-                )
-            _validate_key_id(kid, LEDGER_PUBLIC_KEYS_ENV)
-            keys[kid] = _decode_public_key(pub_b64, f"{LEDGER_PUBLIC_KEYS_ENV}[{kid}]")
-
-    single_pub = environ.get(LEDGER_PUBLIC_KEY_ENV, "").strip()
-    if single_pub:
-        kid = _validate_key_id(
-            environ.get(LEDGER_KEY_ID_ENV) or MANDIT_LEDGER_KEY_ID,
-            LEDGER_KEY_ID_ENV,
-        )
-        keys[kid] = _decode_public_key(single_pub, LEDGER_PUBLIC_KEY_ENV)
-
-    if environ.get(LEDGER_SIGNING_KEY_ENV, "").strip():
-        active_signer = load_ledger_signer_from_env(environ)
-        keys.setdefault(active_signer.key_id, active_signer.public_key)
-
-    if not keys:
-        raise LedgerConfigurationError(
-            "No ledger verification keys configured; set MANDIT_LEDGER_PUBLIC_KEYS, "
-            "MANDIT_LEDGER_PUBLIC_KEY, or MANDIT_LEDGER_SIGNING_KEY"
-        )
-    return keys
-
-
-def load_component_public_keys_from_env(
-    environ: Mapping[str, str] = os.environ,
-) -> dict[str, dict[str, ed25519.Ed25519PublicKey]]:
-    """Load non-ledger component verification public keys (policy, token, kya) from env.
-
-    Reads only explicit public key variables; never derives from or exposes private seeds.
-    """
-    specs: tuple[tuple[str, str, str, str, str], ...] = (
-        (
-            "policy",
-            "MANDIT_POLICY_PUBLIC_KEYS",
-            "MANDIT_POLICY_PUBLIC_KEY",
-            "MANDIT_POLICY_KEY_ID",
-            "mandit-policy-2026-11",
-        ),
-        (
-            "token",
-            "MANDIT_TOKEN_PUBLIC_KEYS",
-            "MANDIT_TOKEN_PUBLIC_KEY",
-            "MANDIT_TOKEN_KEY_ID",
-            "mandit-token-2026-11",
-        ),
-        (
-            "kya",
-            "MANDIT_KYA_PUBLIC_KEYS",
-            "MANDIT_KYA_PUBLIC_KEY",
-            "MANDIT_KYA_KEY_ID",
-            "mandit-kya-2026-11",
-        ),
-    )
-    out: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
-    for component, json_env, single_env, kid_env, default_kid in specs:
-        loaded: dict[str, ed25519.Ed25519PublicKey] = {}
-        raw_map = environ.get(json_env, "").strip()
-        if raw_map:
-            try:
-                parsed = json.loads(raw_map)
-            except json.JSONDecodeError as exc:
-                raise LedgerConfigurationError(f"{json_env} must be a valid JSON object") from exc
-            if not isinstance(parsed, dict):
-                raise LedgerConfigurationError(
-                    f"{json_env} must be a JSON object mapping key_id to public key"
-                )
-            for kid, pub_b64 in parsed.items():
-                if not isinstance(kid, str) or not isinstance(pub_b64, str):
-                    raise LedgerConfigurationError(
-                        f"{json_env} entries must map string key_id to string public key"
-                    )
-                _validate_key_id(kid, json_env)
-                loaded[kid] = _decode_public_key(pub_b64, f"{json_env}[{kid}]")
-
-        single_pub = environ.get(single_env, "").strip()
-        if single_pub:
-            kid = _validate_key_id(environ.get(kid_env) or default_kid, kid_env)
-            loaded[kid] = _decode_public_key(single_pub, single_env)
-
-        if loaded:
-            out[component] = loaded
-    return out
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -1042,11 +896,7 @@ class LedgerService:
         if not isinstance(self._trusted_keys, Mapping):
             pk_bytes = self._signer.public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
             return {self._signer.key_id: b64url_encode(pk_bytes)}
-        exported: dict[str, str] = {}
-        for kid, pub_key in self._trusted_keys.items():
-            raw = pub_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
-            exported[kid] = b64url_encode(raw)
-        return exported
+        return export_public_key_map_b64(self._trusted_keys)
 
     def export_bundle_public_keys_b64(self) -> dict[str, dict[str, str]]:
         """Export available public verification keys for ledger and auxiliary components."""
@@ -1055,10 +905,7 @@ class LedgerService:
             key_map = self._component_public_keys.get(component)
             if not key_map:
                 continue
-            bundle_keys[component] = {
-                kid: b64url_encode(pub.public_bytes(Encoding.Raw, PublicFormat.Raw))
-                for kid, pub in key_map.items()
-            }
+            bundle_keys[component] = export_public_key_map_b64(key_map)
         return bundle_keys
 
 

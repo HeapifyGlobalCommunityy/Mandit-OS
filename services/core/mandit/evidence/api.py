@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,9 +29,12 @@ from sqlalchemy import and_, exists, func, or_, select
 from ulid import ULID
 
 from mandit.common import events
-from mandit.common.crypto import b64url_encode
 from mandit.common.events import EventValidationError
 from mandit.evidence.explain import explain
+from mandit.evidence.keys import (
+    export_public_key_map_b64,
+    load_component_public_keys_from_env,
+)
 from mandit.evidence.models import (
     LedgerEventModel,
     LedgerPayloadModel,
@@ -58,7 +60,6 @@ from mandit.evidence.service import (
     TransactionNotFoundError,
     _maybe_await,
     chain,
-    load_component_public_keys_from_env,
     load_snapshot,
     open_transaction,
 )
@@ -1183,10 +1184,7 @@ async def export_bundle_endpoint(
         env_component_keys = load_component_public_keys_from_env()
         for component, key_map in env_component_keys.items():
             if component not in bundle_public_keys and key_map:
-                bundle_public_keys[component] = {
-                    kid: b64url_encode(pub.public_bytes(Encoding.Raw, PublicFormat.Raw))
-                    for kid, pub in key_map.items()
-                }
+                bundle_public_keys[component] = export_public_key_map_b64(key_map)
 
         bundle = EvidenceBundleResponse(
             bundle_version="1.0",

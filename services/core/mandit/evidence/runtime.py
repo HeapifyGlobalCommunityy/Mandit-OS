@@ -21,7 +21,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -30,19 +29,19 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from mandit.common.crypto import Ed25519Signer, b64url_decode, decode_fixed_base64url
+from mandit.common.crypto import Ed25519Signer, b64url_decode
 from mandit.evidence import api as evidence_api
 from mandit.evidence.api import EvidenceCaller
-from mandit.evidence.outbox import OutboxDrainer
-from mandit.evidence.service import (
+from mandit.evidence.keys import (
     LEDGER_KEY_ID_ENV,
     LEDGER_PUBLIC_KEY_ENV,
     LEDGER_PUBLIC_KEYS_ENV,
     LEDGER_SIGNING_KEY_ENV,
-    LedgerConfigurationError,
-    LedgerService,
     load_ledger_signer_from_env,
+    parse_public_key_map_from_env,
 )
+from mandit.evidence.outbox import OutboxDrainer
+from mandit.evidence.service import LedgerService
 from mandit.identity.schemas import AgentContext
 from mandit.tokens.service_auth import ServiceAuthError, ServiceAuthVerifier
 
@@ -92,102 +91,6 @@ def normalize_async_db_url(url: str) -> str:
     if stripped.startswith("postgres://"):
         return "postgresql+psycopg://" + stripped.removeprefix("postgres://")
     return stripped
-
-
-def _decode_ed25519_public_key(encoded: str, label: str) -> ed25519.Ed25519PublicKey:
-    try:
-        raw = decode_fixed_base64url(encoded.strip(), 32)
-        return ed25519.Ed25519PublicKey.from_public_bytes(raw)
-    except Exception as exc:
-        raise LedgerConfigurationError(
-            f"{label} must be canonical base64url of a 32-byte Ed25519 public key"
-        ) from exc
-
-
-def parse_public_key_map_from_env(
-    environ: Mapping[str, str],
-    *,
-    json_env: str,
-    single_pub_env: str,
-    key_id_env: str,
-    default_key_id: str,
-    fallback_json_env: str | None = None,
-) -> dict[str, ed25519.Ed25519PublicKey]:
-    """Load public Ed25519 verification keys indexed by key_id from environment variables."""
-    keys: dict[str, ed25519.Ed25519PublicKey] = {}
-
-    raw_map = environ.get(json_env, "").strip()
-    active_env = json_env
-    if not raw_map and fallback_json_env:
-        raw_map = environ.get(fallback_json_env, "").strip()
-        active_env = fallback_json_env
-
-    if raw_map:
-        try:
-            parsed = json.loads(raw_map)
-        except json.JSONDecodeError as exc:
-            raise LedgerConfigurationError(f"{active_env} must be a valid JSON object") from exc
-        if not isinstance(parsed, dict):
-            raise LedgerConfigurationError(
-                f"{active_env} must be a JSON object mapping key_id to public key"
-            )
-        for kid, pub_b64 in parsed.items():
-            if not isinstance(kid, str) or not kid.strip() or not isinstance(pub_b64, str):
-                raise LedgerConfigurationError(
-                    f"{active_env} entries must map non-empty string key_id to string public key"
-                )
-            keys[kid.strip()] = _decode_ed25519_public_key(pub_b64, f"{active_env}[{kid}]")
-
-    single_pub = environ.get(single_pub_env, "").strip()
-    if single_pub:
-        kid = (environ.get(key_id_env) or default_key_id).strip()
-        keys[kid] = _decode_ed25519_public_key(single_pub, single_pub_env)
-
-    return keys
-
-
-def load_component_public_keys_from_env(
-    environ: Mapping[str, str] = os.environ,
-) -> dict[str, dict[str, ed25519.Ed25519PublicKey]]:
-    """Load non-ledger component verification public keys (policy, token, kya) when configured.
-
-    Reads only public key env variables; never loads private signing seeds.
-    """
-    specs: tuple[tuple[str, str, str, str, str], ...] = (
-        (
-            "policy",
-            "MANDIT_POLICY_PUBLIC_KEYS",
-            "MANDIT_POLICY_PUBLIC_KEY",
-            "MANDIT_POLICY_KEY_ID",
-            "mandit-policy-2026-11",
-        ),
-        (
-            "token",
-            "MANDIT_TOKEN_PUBLIC_KEYS",
-            "MANDIT_TOKEN_PUBLIC_KEY",
-            "MANDIT_TOKEN_KEY_ID",
-            "mandit-token-2026-11",
-        ),
-        (
-            "kya",
-            "MANDIT_KYA_PUBLIC_KEYS",
-            "MANDIT_KYA_PUBLIC_KEY",
-            "MANDIT_KYA_KEY_ID",
-            "mandit-kya-2026-11",
-        ),
-    )
-    out: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
-    for component, json_env, single_env, kid_env, default_kid in specs:
-        loaded = parse_public_key_map_from_env(
-            environ,
-            json_env=json_env,
-            single_pub_env=single_env,
-            key_id_env=kid_env,
-            default_key_id=default_kid,
-        )
-        if loaded:
-            out[component] = loaded
-    return out
 
 
 def load_service_auth_verifier_from_env(

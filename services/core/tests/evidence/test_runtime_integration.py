@@ -340,12 +340,30 @@ def test_runtime_from_env_fail_closed_and_malformed_config_rejected() -> None:
             "MANDIT_LEDGER_SIGNING_KEY": seed_b64,
             "MANDIT_POLICY_PUBLIC_KEY": pol_pub,
             "MANDIT_POLICY_KEY_ID": "pol-env-1",
+            # Private signing keys for other components must never leak or populate public keys
+            "MANDIT_KYA_SIGNING_KEY": b64url_encode(b"\x22" * 32),
         }
     )
     assert rt_keys.ledger_service is not None
     bundle_keys = rt_keys.ledger_service.export_bundle_public_keys_b64()
     assert MANDIT_LEDGER_KEY_ID in bundle_keys["ledger"]
     assert bundle_keys["policy"] == {"pol-env-1": pol_pub}
+    assert "kya" not in bundle_keys
+    assert seed_b64 not in json.dumps(bundle_keys)
+
+    from mandit.evidence.keys import load_component_public_keys_from_env
+
+    rotated = load_component_public_keys_from_env(
+        {
+            "MANDIT_TOKEN_PUBLIC_KEYS": json.dumps({"tok-1": pol_pub, "tok-2": pol_pub}),
+            "MANDIT_KYA_PUBLIC_KEY": pol_pub,
+            "MANDIT_KYA_KEY_ID": "kya-main",
+        }
+    )
+    assert set(rotated["token"]) == {"tok-1", "tok-2"}
+    assert set(rotated["kya"]) == {"kya-main"}
+    with pytest.raises(LedgerConfigurationError):
+        load_component_public_keys_from_env({"MANDIT_POLICY_PUBLIC_KEYS": "[]"})
 
 
 def test_db_level_pagination_tiebreaker_merchant_filter_and_chain_status() -> None:
