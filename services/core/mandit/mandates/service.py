@@ -432,6 +432,8 @@ class MandateRegistry:
                 .where(MandateRow.mandate_id == mandate_id)
                 .order_by(MandateRow.version.desc())
                 .limit(1)
+                # A caller's session may hold an older copy, e.g. from before a revocation.
+                .execution_options(populate_existing=True)
             )
             if row is None:
                 raise MandateError("NOT_FOUND")
@@ -464,7 +466,7 @@ class MandateRegistry:
         if not reservation_id:
             return None
         async with self._ro(session) as db:
-            row = await db.get(MandateSpendRow, reservation_id)
+            row = await db.get(MandateSpendRow, reservation_id, populate_existing=True)
             return None if row is None else self._reservation(row)
 
     async def reserve_spend(
@@ -492,6 +494,7 @@ class MandateRegistry:
                 .order_by(MandateRow.version.desc())
                 .limit(1)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if mandate_row is None:
                 raise MandateError("NOT_FOUND")
@@ -501,6 +504,7 @@ class MandateRegistry:
                 select(MandateSpendRow)
                 .where(MandateSpendRow.proposal_id == proposal_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if existing is not None:
                 if (
@@ -543,8 +547,21 @@ class MandateRegistry:
                 status="RESERVED",
                 created_at=now,
             )
-            tx.add(spend_row)
-            await tx.flush()
+            # Another mandate may be reserving this proposal: its row lock does not block ours, so
+            # the unique proposal_id decides. DO NOTHING keeps the caller's transaction usable.
+            inserted = await tx.scalar(
+                insert(MandateSpendRow)
+                .values(
+                    {
+                        col.name: getattr(spend_row, col.name)
+                        for col in MandateSpendRow.__table__.columns
+                    }
+                )
+                .on_conflict_do_nothing(index_elements=["proposal_id"])
+                .returning(MandateSpendRow.reservation_id)
+            )
+            if inserted is None:
+                raise MandateError("CONFLICT")
             await self.event(
                 tx,
                 actor,
@@ -586,11 +603,13 @@ class MandateRegistry:
                 .order_by(MandateRow.version.desc())
                 .limit(1)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             row = await tx.scalar(
                 select(MandateSpendRow)
                 .where(MandateSpendRow.reservation_id == reservation_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if row is None:
                 raise MandateError("NOT_FOUND")
@@ -655,6 +674,7 @@ class MandateRegistry:
                 select(MandateSpendRow)
                 .where(MandateSpendRow.reservation_id == reservation_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if row is None:
                 raise MandateError("NOT_FOUND")

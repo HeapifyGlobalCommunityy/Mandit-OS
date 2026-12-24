@@ -7,6 +7,7 @@ import os
 import runpy
 import secrets
 import sys
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,7 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from mandit.mandates import api
 from mandit.mandates.interface import (
@@ -33,6 +34,7 @@ from mandit.mandates.interface import (
     UsableMandate,
 )
 from mandit.mandates.models import MandateRow, MandateSpendRow
+from mandit.tokens.service import TokenServiceImpl
 
 ROOT = Path(__file__).resolve().parents[4]
 NOW = datetime(2026, 11, 23, 10, 20, 0, tzinfo=UTC)
@@ -227,7 +229,7 @@ def test_reserve_spend_validations_and_idempotency() -> None:
         asyncio.run(registry.reserve_spend(row.mandate_id, "prp_dup", 2_000, "INR"))
 
     totals.one.return_value = (4_000_000, 1)
-    session.scalar.side_effect = [row, None]
+    session.scalar.side_effect = [row, None, "res_inserted"]
     reserved = asyncio.run(
         registry.reserve_spend(
             row.mandate_id,
@@ -436,3 +438,171 @@ def test_sql_100_concurrent_reservations_never_exceed_cap() -> None:
     factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with asyncio.Runner(loop_factory=factory) as runner:
         runner.run(scenario())
+
+
+def _run_sql(scenario: Callable[[async_sessionmaker[AsyncSession]], Awaitable[None]]) -> None:
+    """Run ``scenario`` in a migrated throwaway schema, on a pool of exactly two connections."""
+    url = os.getenv("TEST_DATABASE_URL", "")
+    if not url or "test" not in (make_url(url).database or ""):
+        pytest.skip("Requires TEST_DATABASE_URL pointing to a test database")
+
+    def migrate(sync_connection: Any) -> None:
+        with Operations.context(MigrationContext.configure(sync_connection)):
+            for path in sorted((ROOT / "services/core/migrations/versions").glob("[0-9]*.py")):
+                runpy.run_path(str(path))["upgrade"]()
+
+    async def run() -> None:
+        engine = create_async_engine(url)
+        schema = "r10_test_" + secrets.token_hex(6)
+        scoped = make_url(url).update_query_dict({"options": f"-csearch_path={schema}"})
+        scoped_engine = create_async_engine(scoped, pool_size=2, max_overflow=0, pool_timeout=5)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+            async with scoped_engine.begin() as conn:
+                await conn.run_sync(migrate)
+            await scenario(async_sessionmaker(scoped_engine, expire_on_commit=False))
+        finally:
+            await scoped_engine.dispose()
+            async with engine.begin() as conn:
+                await conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+            await engine.dispose()
+
+    factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    with asyncio.Runner(loop_factory=factory) as runner:
+        runner.run(run())
+
+
+def _token_service(registry: MandateRegistry, mandate_id: str, proposal_id: str) -> Any:
+    decision = SimpleNamespace(
+        decision_id="dec_" + proposal_id,
+        proposal_id=proposal_id,
+        outcome="ALLOW",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        transaction_id="txn_1",
+    )
+    proposal = SimpleNamespace(
+        proposal_id=proposal_id,
+        agent_id="agt_test",
+        mandate_id=mandate_id,
+        checkout_id="co_1",
+        checkout_hash="sha256:abc",
+        rail="CARD",
+    )
+    checkout = SimpleNamespace(
+        checkout_hash="sha256:abc",
+        merchant_id="mer_croma_demo",
+        payee_id="acq_1",
+        amount_minor=1_000,
+        currency="INR",
+    )
+    return TokenServiceImpl(
+        decision_provider=AsyncMock(get=AsyncMock(return_value=decision)),
+        identity_provider=AsyncMock(is_active=AsyncMock(return_value=True)),
+        mandate_provider=registry,
+        grounding_provider=AsyncMock(
+            get_proposal=AsyncMock(return_value=proposal),
+            refetch_checkout=AsyncMock(return_value=checkout),
+        ),
+    )
+
+
+MANDATE_A = "man_01JD3Z0000000000000000000A"
+MANDATE_B = "man_01JD3Z0000000000000000000B"
+
+
+async def _add_mandates(sessions: async_sessionmaker[AsyncSession]) -> None:
+    async with sessions.begin() as session:
+        session.add(_mandate_row(mandate_id=MANDATE_A, nonce="nonce_a"))
+        session.add(_mandate_row(mandate_id=MANDATE_B, nonce="nonce_b"))
+
+
+def test_sql_token_issue_uses_the_payment_transaction() -> None:
+    """Payments reserves spend and issues the token in one transaction (modules/04 section 8.1).
+
+    The reservation is uncommitted at that point, and with every pooled connection held by a
+    payment, a token issue that needed a second connection would time out.
+    """
+
+    async def scenario(sessions: async_sessionmaker[AsyncSession]) -> None:
+        await _add_mandates(sessions)
+        registry = MandateRegistry(sessions, AsyncMock())
+        both_reserved = asyncio.Barrier(2)
+
+        async def pay(mandate_id: str, proposal_id: str) -> None:
+            async with sessions.begin() as session:
+                reservation = await registry.reserve_spend(
+                    mandate_id, proposal_id, 1_000, "INR", session=session, transaction_id="txn_1"
+                )
+                await both_reserved.wait()
+                issued = await _token_service(registry, mandate_id, proposal_id).issue(
+                    "dec_" + proposal_id, reservation.reservation_id, session=session
+                )
+                assert issued.token_record.reservation_id == reservation.reservation_id
+
+        await asyncio.gather(pay(MANDATE_A, "prp_a"), pay(MANDATE_B, "prp_b"))
+
+    _run_sql(scenario)
+
+
+def test_sql_revocation_is_seen_by_a_session_that_already_loaded_the_mandate() -> None:
+    async def scenario(sessions: async_sessionmaker[AsyncSession]) -> None:
+        await _add_mandates(sessions)
+        registry = MandateRegistry(sessions, AsyncMock())
+        async with sessions() as session:
+            loaded = await session.get(MandateRow, (MANDATE_A, 1))
+            assert loaded is not None and loaded.status == "ACTIVE"
+            await registry.revoke(Caller("USER", "usr_test"), MANDATE_A, "test")
+
+            with pytest.raises(MandateError, match="MANDATE_REVOKED"):
+                await registry.reserve_spend(MANDATE_A, "prp_a", 1_000, "INR", session=session)
+
+        async with sessions() as session:
+            loaded = await session.get(MandateRow, (MANDATE_B, 1))
+            assert loaded is not None and loaded.status == "ACTIVE"
+            await registry.revoke(Caller("USER", "usr_test"), MANDATE_B, "test")
+            with pytest.raises(MandateError, match="MANDATE_REVOKED"):
+                await registry.assert_usable(MANDATE_B, session=session)
+
+    _run_sql(scenario)
+
+
+def test_sql_released_reservation_cannot_be_committed_from_a_stale_session() -> None:
+    async def scenario(sessions: async_sessionmaker[AsyncSession]) -> None:
+        await _add_mandates(sessions)
+        registry = MandateRegistry(sessions, AsyncMock())
+        reservation = await registry.reserve_spend(MANDATE_A, "prp_a", 1_000, "INR")
+        async with sessions() as session:
+            loaded = await session.get(MandateSpendRow, reservation.reservation_id)
+            assert loaded is not None and loaded.status == "RESERVED"
+            await registry.release_spend(reservation.reservation_id)
+            with pytest.raises(MandateError, match="CONFLICT"):
+                await registry.commit_spend(reservation.reservation_id, session=session)
+
+    _run_sql(scenario)
+
+
+def test_sql_two_mandates_racing_for_one_proposal_conflict_cleanly() -> None:
+    async def scenario(sessions: async_sessionmaker[AsyncSession]) -> None:
+        await _add_mandates(sessions)
+        registry = MandateRegistry(sessions, AsyncMock())
+        async with sessions.begin() as winner:
+            await registry.reserve_spend(MANDATE_A, "prp_same", 1_000, "INR", session=winner)
+
+            async def lose() -> None:
+                async with sessions.begin() as session:
+                    with pytest.raises(MandateError, match="CONFLICT"):
+                        await registry.reserve_spend(
+                            MANDATE_B, "prp_same", 1_000, "INR", session=session
+                        )
+                    # The caller's transaction survives the conflict.
+                    await registry.reserve_spend(
+                        MANDATE_B, "prp_other", 1_000, "INR", session=session
+                    )
+
+            loser = asyncio.create_task(lose())
+            await asyncio.sleep(0.5)
+            assert not loser.done()  # blocked on the uncommitted unique proposal_id
+        await loser
+
+    _run_sql(scenario)
