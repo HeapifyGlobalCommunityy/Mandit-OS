@@ -61,6 +61,7 @@ LEDGER_KEY_ID_ENV = "MANDIT_LEDGER_KEY_ID"
 LEDGER_PUBLIC_KEY_ENV = "MANDIT_LEDGER_PUBLIC_KEY"
 LEDGER_PUBLIC_KEYS_ENV = "MANDIT_LEDGER_PUBLIC_KEYS"
 LEDGER_ADVISORY_LOCK_ID = 505_001
+ALLOWED_BUNDLE_KEY_COMPONENTS: frozenset[str] = frozenset({"policy", "token", "kya"})
 
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -209,6 +210,67 @@ def load_ledger_public_keys_from_env(
             "MANDIT_LEDGER_PUBLIC_KEY, or MANDIT_LEDGER_SIGNING_KEY"
         )
     return keys
+
+
+def load_component_public_keys_from_env(
+    environ: Mapping[str, str] = os.environ,
+) -> dict[str, dict[str, ed25519.Ed25519PublicKey]]:
+    """Load non-ledger component verification public keys (policy, token, kya) from env.
+
+    Reads only explicit public key variables; never derives from or exposes private seeds.
+    """
+    specs: tuple[tuple[str, str, str, str, str], ...] = (
+        (
+            "policy",
+            "MANDIT_POLICY_PUBLIC_KEYS",
+            "MANDIT_POLICY_PUBLIC_KEY",
+            "MANDIT_POLICY_KEY_ID",
+            "mandit-policy-2026-11",
+        ),
+        (
+            "token",
+            "MANDIT_TOKEN_PUBLIC_KEYS",
+            "MANDIT_TOKEN_PUBLIC_KEY",
+            "MANDIT_TOKEN_KEY_ID",
+            "mandit-token-2026-11",
+        ),
+        (
+            "kya",
+            "MANDIT_KYA_PUBLIC_KEYS",
+            "MANDIT_KYA_PUBLIC_KEY",
+            "MANDIT_KYA_KEY_ID",
+            "mandit-kya-2026-11",
+        ),
+    )
+    out: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
+    for component, json_env, single_env, kid_env, default_kid in specs:
+        loaded: dict[str, ed25519.Ed25519PublicKey] = {}
+        raw_map = environ.get(json_env, "").strip()
+        if raw_map:
+            try:
+                parsed = json.loads(raw_map)
+            except json.JSONDecodeError as exc:
+                raise LedgerConfigurationError(f"{json_env} must be a valid JSON object") from exc
+            if not isinstance(parsed, dict):
+                raise LedgerConfigurationError(
+                    f"{json_env} must be a JSON object mapping key_id to public key"
+                )
+            for kid, pub_b64 in parsed.items():
+                if not isinstance(kid, str) or not isinstance(pub_b64, str):
+                    raise LedgerConfigurationError(
+                        f"{json_env} entries must map string key_id to string public key"
+                    )
+                _validate_key_id(kid, json_env)
+                loaded[kid] = _decode_public_key(pub_b64, f"{json_env}[{kid}]")
+
+        single_pub = environ.get(single_env, "").strip()
+        if single_pub:
+            kid = _validate_key_id(environ.get(kid_env) or default_kid, kid_env)
+            loaded[kid] = _decode_public_key(single_pub, single_env)
+
+        if loaded:
+            out[component] = loaded
+    return out
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -761,6 +823,7 @@ class LedgerService:
         *,
         signer: Ed25519Signer,
         trusted_keys: KeyResolver | None = None,
+        component_public_keys: Mapping[str, Mapping[str, ed25519.Ed25519PublicKey]] | None = None,
     ) -> None:
         self._signer = signer
         if trusted_keys is None:
@@ -772,13 +835,32 @@ class LedgerService:
             merged.setdefault(signer.key_id, signer.public_key)
             self._trusted_keys = merged
 
+        self._component_public_keys: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
+        if component_public_keys:
+            for component, key_map in component_public_keys.items():
+                if component not in ALLOWED_BUNDLE_KEY_COMPONENTS:
+                    raise ValueError(
+                        f"Unsupported bundle public key component '{component}'; "
+                        f"expected one of {sorted(ALLOWED_BUNDLE_KEY_COMPONENTS)}"
+                    )
+                if not key_map:
+                    continue
+                self._component_public_keys[component] = {
+                    str(kid): pub for kid, pub in key_map.items()
+                }
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> "LedgerService":
         """Instantiate from environment configuration; fails closed when key config is missing."""
         signer = load_ledger_signer_from_env(environ)
         trusted = load_ledger_public_keys_from_env(environ)
         trusted.setdefault(signer.key_id, signer.public_key)
-        return cls(signer=signer, trusted_keys=trusted)
+        component_keys = load_component_public_keys_from_env(environ)
+        return cls(
+            signer=signer,
+            trusted_keys=trusted,
+            component_public_keys=component_keys,
+        )
 
     async def append_event(
         self,
@@ -965,6 +1047,19 @@ class LedgerService:
             raw = pub_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
             exported[kid] = b64url_encode(raw)
         return exported
+
+    def export_bundle_public_keys_b64(self) -> dict[str, dict[str, str]]:
+        """Export available public verification keys for ledger and auxiliary components."""
+        bundle_keys: dict[str, dict[str, str]] = {"ledger": self.export_public_keys_b64()}
+        for component in sorted(ALLOWED_BUNDLE_KEY_COMPONENTS):
+            key_map = self._component_public_keys.get(component)
+            if not key_map:
+                continue
+            bundle_keys[component] = {
+                kid: b64url_encode(pub.public_bytes(Encoding.Raw, PublicFormat.Raw))
+                for kid, pub in key_map.items()
+            }
+        return bundle_keys
 
 
 _CLOSED_TRANSACTION_STATUSES: frozenset[str] = frozenset({"PAID", "BLOCKED", "ABANDONED", "FAILED"})

@@ -8,6 +8,7 @@ from mandit.evidence.explain import (
     load_template_catalog,
     sanitize_text,
 )
+from mandit.evidence.interface import EvidenceService
 from mandit.evidence.outbox import DrainFailure, DrainResult, OutboxDrainer, drain_batch, drain_once
 from mandit.evidence.replay import (
     DecisionNotFoundError,
@@ -54,6 +55,7 @@ __all__ = [
     "DrainFailure",
     "DrainResult",
     "EvidenceError",
+    "EvidenceService",
     "Explanation",
     "LedgerConfigurationError",
     "LedgerEventEnvelope",
