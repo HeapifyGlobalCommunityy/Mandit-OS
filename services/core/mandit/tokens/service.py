@@ -308,7 +308,7 @@ class TokenServiceImpl:
             )
 
         # 4. Re-verify mandate usability
-        mandate = await self.mandate_provider.assert_usable(mandate_id)
+        mandate = await self.mandate_provider.assert_usable(mandate_id, session=session)
         if not mandate:
             await self._emit_event(
                 session,
@@ -328,7 +328,7 @@ class TokenServiceImpl:
             )
 
         # 5. Verify spend reservation belongs to this proposal and mandate
-        reservation = await self.mandate_provider.get_reservation(reservation_id)
+        reservation = await self.mandate_provider.get_reservation(reservation_id, session=session)
         if reservation is None:
             await self._emit_event(
                 session,
