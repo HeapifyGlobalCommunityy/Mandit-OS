@@ -564,10 +564,14 @@ def test_db_level_pagination_tiebreaker_merchant_filter_and_chain_status() -> No
         assert bad_cursor.status_code == 400
         assert bad_cursor.json()["error"]["code"] == "VALIDATION_ERROR"
 
-        # Tampering ledger_events switches TransactionSummary.chain_status to TAMPERED
+        # Corrupted ledger prefix (mutating anchor event_hash at seq=1) invalidates cache
+        # automatically and switches TransactionSummary.chain_status to TAMPERED
         from sqlalchemy import text
 
-        sess.execute(text("UPDATE ledger_events SET event_type = 'TAMPERED' WHERE seq = 1"))
+        sess.execute(
+            text("UPDATE ledger_events SET event_hash = :bad WHERE seq = 1"),
+            {"bad": "sha256:" + "f" * 64},
+        )
         sess.commit()
         tampered_list = client.get("/v1/transactions", params={"limit": 1}).json()
         assert tampered_list["items"][0]["chain_status"] == "TAMPERED"
@@ -577,3 +581,114 @@ def test_db_level_pagination_tiebreaker_merchant_filter_and_chain_status() -> No
         assert tampered_detail["chain_status"] == "TAMPERED"
 
     engine.dispose()
+
+
+def test_verification_progress_cache_incremental_tamper_and_concurrency() -> None:
+    from sqlalchemy import text
+
+    engine, sync_sm = _sqlite_sync_and_async_factory()
+    signer = Ed25519Signer(key_id=MANDIT_LEDGER_KEY_ID)
+    svc = LedgerService(signer=signer)
+    seen_ranges: list[tuple[int, int] | None] = []
+    orig_verify = svc.verify
+
+    async def _spy_verify(
+        session: Any,
+        transaction_id: str | None = None,
+        seq_range: tuple[int, int] | None = None,
+    ) -> Any:
+        seen_ranges.append(seq_range)
+        return await orig_verify(session, transaction_id=transaction_id, seq_range=seq_range)
+
+    svc.verify = _spy_verify  # type: ignore[method-assign]
+
+    try:
+        with sync_sm() as sess:
+            for idx in range(1, 4):
+                _run(
+                    svc.append_event(
+                        sess,
+                        event_id=f"evt_cache_{idx}",
+                        transaction_id="txn_01CACHE1",
+                        event_type="TRANSACTION_OPENED",
+                        producer="evidence",
+                        actor={"type": "AGENT", "id": "agt_1"},
+                        refs={
+                            "mandate_id": "man_1",
+                            "agent_id": "agt_1",
+                            "user_id": "usr_alice",
+                        },
+                        payload={"opened_at": "2026-11-24T10:00:00Z"},
+                    )
+                )
+            sess.commit()
+
+            # 1. First call verifies full prefix (1..3)
+            v1 = _run(svc.verify_prefix_cached(sess, target_seq=3))
+            assert v1.status == "VERIFIED"
+            assert seen_ranges[-1] == (1, 3)
+            assert svc.get_verified_progress(sess) == 3
+
+            # 2. Subsequent call at same/smaller seq performs 0 full verify calls
+            calls_before = len(seen_ranges)
+            v2 = _run(svc.verify_prefix_cached(sess, target_seq=3))
+            assert v2.status == "VERIFIED"
+            assert v2.checked_events == 0
+            assert len(seen_ranges) == calls_before
+
+            # 3. Newly appended events (4..5) verify only the delta (3..5)
+            for idx in (4, 5):
+                _run(
+                    svc.append_event(
+                        sess,
+                        event_id=f"evt_cache_{idx}",
+                        transaction_id="txn_01CACHE2",
+                        event_type="TRANSACTION_OPENED",
+                        producer="evidence",
+                        actor={"type": "AGENT", "id": "agt_1"},
+                        refs={
+                            "mandate_id": "man_1",
+                            "agent_id": "agt_1",
+                            "user_id": "usr_alice",
+                        },
+                        payload={"opened_at": "2026-11-24T10:00:00Z"},
+                    )
+                )
+            sess.commit()
+
+            v3 = _run(svc.verify_prefix_cached(sess, target_seq=5))
+            assert v3.status == "VERIFIED"
+            assert seen_ranges[-1] == (3, 5)
+            assert svc.get_verified_progress(sess) == 5
+
+            # 4. Concurrent requests hitting verify_prefix_cached stay safe and consistent
+            async def _concurrent_checks() -> list[Any]:
+                return list(
+                    await asyncio.gather(
+                        *(svc.verify_prefix_cached(sess, target_seq=5) for _ in range(6))
+                    )
+                )
+
+            conc_results = _run(_concurrent_checks())
+            assert all(r.status == "VERIFIED" for r in conc_results)
+            assert svc.get_verified_progress(sess) == 5
+
+            # 5. Explicit cache invalidation forces rebuild from seq=1
+            svc.invalidate_verification_cache()
+            assert svc.get_verified_progress(sess) == 0
+            v4 = _run(svc.verify_prefix_cached(sess, target_seq=5))
+            assert v4.status == "VERIFIED"
+            assert seen_ranges[-1] == (1, 5)
+            assert svc.get_verified_progress(sess) == 5
+
+            # 6. Corrupted prefix (anchor mismatch at seq=1) invalidates cache & fails closed
+            sess.execute(
+                text("UPDATE ledger_events SET event_hash = :bad WHERE seq = 1"),
+                {"bad": "sha256:" + "e" * 64},
+            )
+            sess.commit()
+            v5 = _run(svc.verify_prefix_cached(sess, target_seq=5))
+            assert v5.status == "TAMPERED"
+            assert svc.get_verified_progress(sess) == 0
+    finally:
+        engine.dispose()

@@ -11,16 +11,19 @@ Implements PR #1 (Gate G1) and PR #3:
 """
 
 import copy
+import hashlib
 import inspect
 import os
+import threading
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from ulid import ULID
@@ -684,6 +687,29 @@ async def verify(
     )
 
 
+@dataclass(frozen=True)
+class _VerifiedPrefixState:
+    verified_seq: int
+    verified_event_hash: str
+    seq1_hash: str
+    key_fingerprint: str
+
+
+def _resolve_session_ledger_id(session: Any) -> str:
+    """Identify the backing database engine/dialect so distinct stores never share cache."""
+    if hasattr(session, "get_bind"):
+        try:
+            bind = session.get_bind()
+            return f"sync:{id(getattr(bind, 'engine', bind))}"
+        except Exception:
+            pass
+    if hasattr(session, "bind"):
+        bind = session.bind
+        if bind is not None:
+            return f"async:{id(getattr(bind, 'engine', bind))}"
+    return f"session:{id(session)}"
+
+
 class LedgerService:
     """Configured core ledger service holding persistent signing and verification keys."""
 
@@ -703,6 +729,9 @@ class LedgerService:
             merged = dict(trusted_keys)
             merged.setdefault(signer.key_id, signer.public_key)
             self._trusted_keys = merged
+
+        self._verify_cache_lock = threading.Lock()
+        self._verified_progress: dict[str, _VerifiedPrefixState] = {}
 
         self._component_public_keys: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
         if component_public_keys:
@@ -759,6 +788,159 @@ class LedgerService:
             occurred_at=occurred_at,
             signer=self._signer,
         )
+
+    def _trusted_keys_fingerprint(self) -> str | None:
+        if not isinstance(self._trusted_keys, Mapping):
+            return None
+        exported = export_public_key_map_b64(self._trusted_keys)
+        parts = [f"{kid}:{exported[kid]}" for kid in sorted(exported)]
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+    def invalidate_verification_cache(self) -> None:
+        """Clear all cached verified prefix checkpoints."""
+        with self._verify_cache_lock:
+            self._verified_progress.clear()
+
+    def get_verified_progress(self, session: Any) -> int:
+        """Return highest cached verified sequence number for `session`'s ledger, or 0."""
+        ledger_id = _resolve_session_ledger_id(session)
+        with self._verify_cache_lock:
+            state = self._verified_progress.get(ledger_id)
+            return state.verified_seq if state is not None else 0
+
+    async def verify_prefix_cached(
+        self,
+        session: Any,
+        *,
+        target_seq: int,
+    ) -> ChainVerification:
+        """Verify ledger prefix `1..target_seq` incrementally using cached progress.
+
+        - Verifies only newly appended events (`cached_seq..target_seq`) when the cached
+          key fingerprint and anchor hashes (`seq=1`, `seq=cached_seq`, row count) hold.
+        - Rebuilds from `seq=1` if anchors change, cache is invalidated, or key resolver is dynamic.
+        - Never caches tampered results or reports unverified data as verified.
+        """
+        if target_seq < 1:
+            return ChainVerification(
+                transaction_id=None,
+                status="VERIFIED",
+                checked_events=0,
+                first_seq=None,
+                last_seq=None,
+                failures=[],
+            )
+
+        ledger_id = _resolve_session_ledger_id(session)
+        key_fp = self._trusted_keys_fingerprint()
+
+        with self._verify_cache_lock:
+            cached = self._verified_progress.get(ledger_id)
+
+        if cached is not None and key_fp is not None and cached.key_fingerprint == key_fp:
+            anchor_stmt = (
+                select(LedgerEventModel.seq, LedgerEventModel.event_hash)
+                .where(LedgerEventModel.seq.in_((1, cached.verified_seq)))
+                .execution_options(populate_existing=True)
+            )
+            anchor_rows = (await _maybe_await(session.execute(anchor_stmt))).all()
+            anchors = {int(r[0]): str(r[1]) for r in anchor_rows}
+
+            cnt_stmt = (
+                select(func.count())
+                .select_from(LedgerEventModel)
+                .where(LedgerEventModel.seq <= cached.verified_seq)
+            )
+            prefix_count = int((await _maybe_await(session.execute(cnt_stmt))).scalar_one())
+
+            anchors_valid = (
+                anchors.get(1) == cached.seq1_hash
+                and anchors.get(cached.verified_seq) == cached.verified_event_hash
+                and prefix_count == cached.verified_seq
+            )
+            if anchors_valid:
+                if target_seq <= cached.verified_seq:
+                    return ChainVerification(
+                        transaction_id=None,
+                        status="VERIFIED",
+                        checked_events=0,
+                        first_seq=1,
+                        last_seq=target_seq,
+                        failures=[],
+                    )
+
+                delta_ver = await self.verify(
+                    session,
+                    seq_range=(cached.verified_seq, target_seq),
+                )
+                if delta_ver.status != "VERIFIED":
+                    return delta_ver
+
+                new_tail_res = await _maybe_await(
+                    session.execute(
+                        select(LedgerEventModel.event_hash)
+                        .where(LedgerEventModel.seq == target_seq)
+                        .limit(1)
+                        .execution_options(populate_existing=True)
+                    )
+                )
+                new_tail_row = new_tail_res.first()
+                if new_tail_row is not None and delta_ver.checked_events == (
+                    target_seq - cached.verified_seq + 1
+                ):
+                    with self._verify_cache_lock:
+                        cur = self._verified_progress.get(ledger_id)
+                        if (
+                            cur is not None
+                            and cur.seq1_hash == cached.seq1_hash
+                            and cur.key_fingerprint == key_fp
+                            and target_seq > cur.verified_seq
+                        ):
+                            self._verified_progress[ledger_id] = _VerifiedPrefixState(
+                                verified_seq=target_seq,
+                                verified_event_hash=str(new_tail_row[0]),
+                                seq1_hash=cached.seq1_hash,
+                                key_fingerprint=key_fp,
+                            )
+                return delta_ver
+
+            with self._verify_cache_lock:
+                self._verified_progress.pop(ledger_id, None)
+
+        full_ver = await self.verify(session, seq_range=(1, target_seq))
+        if full_ver.status != "VERIFIED":
+            with self._verify_cache_lock:
+                self._verified_progress.pop(ledger_id, None)
+            return full_ver
+
+        if key_fp is not None and full_ver.checked_events == target_seq:
+            bounds_stmt = (
+                select(LedgerEventModel.seq, LedgerEventModel.event_hash)
+                .where(LedgerEventModel.seq.in_((1, target_seq)))
+                .execution_options(populate_existing=True)
+            )
+            bounds = {
+                int(r[0]): str(r[1])
+                for r in (await _maybe_await(session.execute(bounds_stmt))).all()
+            }
+            seq1_h = bounds.get(1)
+            tail_h = bounds.get(target_seq)
+            if seq1_h is not None and tail_h is not None:
+                with self._verify_cache_lock:
+                    cur = self._verified_progress.get(ledger_id)
+                    if (
+                        cur is None
+                        or cur.seq1_hash != seq1_h
+                        or cur.key_fingerprint != key_fp
+                        or target_seq > cur.verified_seq
+                    ):
+                        self._verified_progress[ledger_id] = _VerifiedPrefixState(
+                            verified_seq=target_seq,
+                            verified_event_hash=tail_h,
+                            seq1_hash=seq1_h,
+                            key_fingerprint=key_fp,
+                        )
+        return full_ver
 
     async def verify(
         self,

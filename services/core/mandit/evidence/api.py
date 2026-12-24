@@ -493,7 +493,7 @@ async def _enrich_summaries(
     prefix_failures: list[Any] | None = None
     if ledger_service is not None and precomputed_chain_status is None and ev_rows:
         max_seq = max(int(e.seq) for e in ev_rows)
-        prefix_ver = await ledger_service.verify(session, seq_range=(1, max_seq))
+        prefix_ver = await ledger_service.verify_prefix_cached(session, target_seq=max_seq)
         prefix_failures = prefix_ver.failures
 
     summaries: dict[str, TransactionSummary] = {}
