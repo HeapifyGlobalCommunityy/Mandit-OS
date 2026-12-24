@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -953,6 +954,17 @@ class LedgerService:
             emit_event=emit_event,
             actor=actor,
         )
+
+    def export_public_keys_b64(self) -> dict[str, str]:
+        """Export trusted ledger verification public keys as unpadded base64url strings."""
+        if not isinstance(self._trusted_keys, Mapping):
+            pk_bytes = self._signer.public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+            return {self._signer.key_id: b64url_encode(pk_bytes)}
+        exported: dict[str, str] = {}
+        for kid, pub_key in self._trusted_keys.items():
+            raw = pub_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+            exported[kid] = b64url_encode(raw)
+        return exported
 
 
 _CLOSED_TRANSACTION_STATUSES: frozenset[str] = frozenset({"PAID", "BLOCKED", "ABANDONED", "FAILED"})

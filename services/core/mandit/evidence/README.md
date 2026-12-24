@@ -58,7 +58,27 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 | `LEDGER_HASH_MISMATCH` | Recomputed canonical `event_hash` does not match stored `event_hash`. |
 | `LEDGER_SIGNATURE_INVALID` | `signer_key_id` is missing/unknown or Ed25519 signature verification fails. |
 
-## 8. Module Layout & Incremental PR Plan
+## 8. HTTP API, Auth & Error Mapping (`api.py`)
+
+`mandit.evidence.api.router` (mounted in `mandit.devserver`) exposes all Team 5 endpoints per `docs/modules/05-evidence-and-experience.md` §6 and `docs/REFERENCE.md` §9.5:
+
+| Method | Path | Caller Role(s) | Behavior |
+|---|---|---|---|
+| `POST` | `/v1/transactions` | `AGENT`, `SERVICE` | Opens a transaction (`txn_<ULID>`, status `OPEN`) and emits `TRANSACTION_OPENED` (`201`). |
+| `GET` | `/v1/transactions` | `USER` (own), `USER (auditor)`, `SERVICE` | Lists transactions with `status`, `outcome`, `merchant_id`, `from`, `to`, `cursor`, `limit` (`200`). |
+| `GET` | `/v1/transactions/{transaction_id}` | `USER` (owner), auditor, `SERVICE` | Returns enriched transaction summary (`200`). |
+| `POST` | `/internal/v1/evidence/events` | `SERVICE` | Validates event against PR #2 schemas and appends directly (`201 {event_id, seq, event_hash}`). |
+| `GET` | `/v1/evidence/{transaction_id}` | `USER` (owner), auditor, `SERVICE` | Returns sanitized event chain (filterable by `event_type`, `from_seq`, `to_seq`, `offset`, `limit`) and snapshot metadata (`200`). |
+| `GET` | `/v1/evidence/{transaction_id}/verify` | `USER` (owner), auditor, `SERVICE` | Verifies chain provenance and emits `LEDGER_VERIFIED` or `LEDGER_TAMPER_DETECTED` (`200`). |
+| `POST` | `/v1/evidence/{transaction_id}/replay` | `USER` (owner), auditor, `SERVICE` | Replays stored decision(s) (`INV-11`), persists `ReplayModel`, emits `REPLAY_PERFORMED`/`REPLAY_DIVERGED` (`200`). |
+| `GET` | `/v1/evidence/{transaction_id}/explanation` | `USER` (owner), auditor, `SERVICE` | Generates deterministic redacted explanation (`INV-10`) and emits `EXPLANATION_GENERATED` (`200`). |
+| `GET` | `/v1/evidence/{transaction_id}/bundle` | `USER` (owner), auditor, `SERVICE` | Exports verified self-verifiable JSON bundle with sanitized payloads/snapshots and public verification keys (`200`). |
+| `GET` | `/v1/ledger/verify` | `USER (auditor)`, `SERVICE` | Verifies global chain or `from_seq`..`to_seq` range and emits `LEDGER_VERIFIED`/`LEDGER_TAMPER_DETECTED` (`200`). |
+
+- **Fail-Closed Auth & Dependencies:** Unconfigured `get_caller` -> `401 UNAUTHENTICATED`; unconfigured DB session or `LedgerService` -> `503 DEPENDENCY_UNAVAILABLE`; cross-user or insufficient-role access -> `403 FORBIDDEN`; missing transaction/decision/snapshot -> `404`; `SnapshotIntegrityError` / conflicts -> `409`; `PolicyVersionUnavailableError` -> `422`; invalid inputs / schema errors -> `400` / `422` using the standard `{ "error": { code, message, request_id, details } }` envelope (`REFERENCE.md §7.6`).
+- **Response Sanitization:** HTTP responses never expose raw private/signing keys, bearer/JWT tokens, or forbidden untrusted text keys (`rationale_untrusted`, `summary`, `token_jws`, etc.).
+
+## 9. Module Layout & Incremental PR Plan
 
 - `models.py` — SQLAlchemy 2.0 ORM mappings for migration `0005` + re-exported `EventOutboxModel`.
 - `schemas.py` — Pydantic v2 DTOs (`LedgerEventEnvelope`, `ChainVerification`, `ChainFailure`, `TransactionRecord`, `SnapshotRecord`, `ReplayResult`, `Explanation`).
@@ -67,12 +87,12 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 - `outbox.py` — Transactional `OutboxDrainer`, `drain_batch()`, and `drain_once()` relay worker (`FOR UPDATE SKIP LOCKED` + poison isolation).
 - `replay.py` — Deterministic policy decision replay (`replay()`, `ReplayModel` persistence, `REPLAY_PERFORMED` / `REPLAY_DIVERGED` emission).
 - `explain.py` & `templates/explain-1.0.0.yaml` — Template-based redacted explanation generator (`explain()`, `EXPLANATION_GENERATED` emission).
-- `api.py` — FastAPI router (upcoming).
+- `api.py` — FastAPI router for `/v1/transactions*`, `/v1/evidence/*`, `/v1/ledger/verify`, and `/internal/v1/evidence/events`.
 
-### 5-PR Delivery Plan
+### 5-PR Delivery Plan (Complete)
 
 1. **PR #1 (G1 — Core Ledger, Merged):** Design note, models, interface, schemas, persistent key bootstrap, hash-chain `append_event()` and `verify()`, unit/tamper/concurrency tests.
-2. **PR #2 (Event Schemas):** `schemas/events/*.json` and per-type schema validation in `common.events.emit()`.
-3. **PR #3 (Transactions, Outbox Drainer & Snapshots):** `OutboxDrainer` / `drain_once()`, `open_transaction()` / `close_transaction()`, `chain()`, and JCS-verified `snapshot()` / `load_snapshot()`.
-4. **PR #4 (Replay & Explanations — Current):** Deterministic policy replay (`replay()`, `REPLAY_PERFORMED` / `REPLAY_DIVERGED`) and template-based redacted explanation generation (`explain()`, `EXPLANATION_GENERATED`).
-5. **PR #5 (API, Bundle Export & Offline Verifier):** FastAPI `/v1/evidence/*` + `/internal/v1/evidence/events`, `/v1/evidence/{transaction_id}/bundle`, and standalone `tools/verify_bundle.py`.
+2. **PR #2 (Event Schemas, Merged):** `schemas/events/*.json`, `schemas/ledger-event.v1.json`, and strict fail-closed validation in `common.events.emit()`.
+3. **PR #3 (Transactions, Outbox Drainer & Snapshots, Merged):** `OutboxDrainer` / `drain_once()`, `open_transaction()` / `close_transaction()`, `chain()`, and JCS-verified `snapshot()` / `load_snapshot()`.
+4. **PR #4 (Replay & Explanations):** Deterministic policy replay (`replay()`, `REPLAY_PERFORMED` / `REPLAY_DIVERGED`) and template-based redacted explanation generation (`explain()`, `EXPLANATION_GENERATED`).
+5. **PR #5 (API, Bundle Export & E2E Integration — Current):** FastAPI HTTP endpoints (`api.py`), `devserver.py` router mounting, bundle export, and full API + PostgreSQL 16 integration tests.
