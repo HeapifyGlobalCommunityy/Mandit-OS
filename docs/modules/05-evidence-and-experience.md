@@ -162,6 +162,8 @@ CREATE TRIGGER ledger_no_mutation BEFORE UPDATE OR DELETE ON ledger_events
 
 The tamper demonstration and tests use a separate `mandit_tamper_test` role that exists only in the test and demo profiles.
 
+> **Phase 1 note (`explanations`):** Migration `0005` does not create a separate `explanations` table. Instead, `explain()` deterministically builds and redacts explanations on demand from recorded ledger events and verified `decision_inputs` snapshots, appending `EXPLANATION_GENERATED` to the evidence ledger (`services/core/mandit/evidence/explain.py`).
+
 ## 5. Event Envelope and Hash Chain
 
 ### 5.1 Envelope (`schemas/ledger-event.v1.json`)
@@ -227,6 +229,8 @@ Response `201`:
 Event: `TRANSACTION_OPENED`.
 
 ### 6.2 `GET /v1/transactions?status=&outcome=&merchant_id=&from=&to=&cursor=`
+
+Database-filtered and keyset-paginated (`(opened_at DESC, transaction_id DESC)`). `chain_status` is included when `LedgerService` is configured (`null` if unavailable).
 
 Response `200`:
 
@@ -329,9 +333,14 @@ Returns `application/json` containing:
 - every snapshot body
 - the explanation
 - the chain verification result
-- the Mandit public keys needed for offline verification (`ledger`, `policy`, `token` and `kya` JWKS)
+- the Mandit public keys needed for offline verification (`ledger`, plus optional `policy`, `token`, and `kya` keys when configured via `MANDIT_POLICY_PUBLIC_KEYS`/`MANDIT_POLICY_PUBLIC_KEY`, `MANDIT_TOKEN_PUBLIC_KEYS`/`MANDIT_TOKEN_PUBLIC_KEY`, and `MANDIT_KYA_PUBLIC_KEYS`/`MANDIT_KYA_PUBLIC_KEY`; private keys are never exported)
 
-A standalone verification script, `tools/verify_bundle.py`, must be able to verify a bundle offline.
+Verify an exported bundle offline without network or database access:
+
+```bash
+python tools/verify_bundle.py bundle.json
+python tools/verify_bundle.py --json bundle.json
+```
 
 ### 6.8 `POST /internal/v1/evidence/events`
 
