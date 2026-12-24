@@ -295,7 +295,22 @@ async def append_event(
         seq = int(head[0]) + 1
         prev_hash = str(head[1])
 
-    payload_hash = hashing.digest(payload)
+    effective_payload = dict(payload)
+    if (
+        event_type == "TRANSACTION_CLOSED"
+        and transaction_id is not None
+        and "event_hashes" not in effective_payload
+    ):
+        prior_res = await _maybe_await(
+            session.execute(
+                select(LedgerEventModel.event_hash)
+                .where(LedgerEventModel.transaction_id == transaction_id)
+                .order_by(LedgerEventModel.seq.asc())
+            )
+        )
+        effective_payload["event_hashes"] = [str(row[0]) for row in prior_res.all()]
+
+    payload_hash = hashing.digest(effective_payload)
     event_hash = compute_event_hash(
         seq=seq,
         prev_hash=prev_hash,
@@ -311,7 +326,7 @@ async def append_event(
     )
     signature = sign_event_hash(active_signer, event_hash)
 
-    await _insert_payload_idempotent(session, dialect, payload_hash, payload)
+    await _insert_payload_idempotent(session, dialect, payload_hash, effective_payload)
 
     event_row = LedgerEventModel(
         seq=seq,
@@ -341,7 +356,7 @@ async def append_event(
         producer=producer,
         actor=actor,
         refs=refs,
-        payload=payload,
+        payload=effective_payload,
         payload_hash=payload_hash,
         prev_hash=prev_hash,
         event_hash=event_hash,
