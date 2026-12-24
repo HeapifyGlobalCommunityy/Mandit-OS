@@ -291,7 +291,7 @@ def test_create_outbox_outage_does_not_emit_rejected_and_returns_503(
 ) -> None:
     session = AsyncMock()
     session.add = MagicMock()
-    session.scalar.return_value = "man_01JD3Z0000OUTBOXTEST000000"
+    session.scalar.return_value = "man_01JD3Z00000000000000000000"
     merchants = AsyncMock()
     merchants.get_merchant.return_value = SimpleNamespace(
         merchant_id="mer_croma_demo",
@@ -315,7 +315,7 @@ def test_create_outbox_outage_does_not_emit_rejected_and_returns_503(
 
     now = datetime.now(UTC)
     doc = {
-        "mandate_id": "man_01JD3Z0000OUTBOXTEST000000",
+        "mandate_id": "man_01JD3Z00000000000000000000",
         "version": 1,
         "supersedes": None,
         "user_id": "usr_test",
@@ -375,7 +375,7 @@ def test_sql_100_concurrent_reservations_never_exceed_cap() -> None:
                             "task_description, constraints, not_before, expires_at, nonce, "
                             "supersedes, signature, digest, status"
                             ") VALUES ("
-                            "'man_01JD3Z0000CONCURRENT000000', 1, 'usr_1', 'agt_1', :thumb, "
+                            "'man_01JD3Z00000000000000000001', 1, 'usr_1', 'agt_1', :thumb, "
                             "'Concurrency test', CAST(:constraints AS jsonb), :nb, :exp, 'nonce1', "
                             "NULL, '{}'::jsonb, :digest, 'ACTIVE')"
                         ),
@@ -402,10 +402,11 @@ def test_sql_100_concurrent_reservations_never_exceed_cap() -> None:
                 async def attempt(idx: int) -> str:
                     try:
                         await registry.reserve_spend(
-                            "man_01JD3Z0000CONCURRENT000000",
+                            "man_01JD3Z00000000000000000001",
                             f"prp_{idx}",
                             100,
                             "INR",
+                            transaction_id=f"txn_{idx}",
                         )
                         return "OK"
                     except MandateError as exc:
@@ -419,7 +420,7 @@ def test_sql_100_concurrent_reservations_never_exceed_cap() -> None:
                         await conn.execute(
                             text(
                                 "SELECT COALESCE(SUM(amount_minor), 0) FROM mandate_spend "
-                                "WHERE mandate_id='man_01JD3Z0000CONCURRENT000000' "
+                                "WHERE mandate_id='man_01JD3Z00000000000000000001' "
                                 "AND status IN ('RESERVED', 'COMMITTED')"
                             )
                         )

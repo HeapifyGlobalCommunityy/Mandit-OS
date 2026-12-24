@@ -483,6 +483,7 @@ class MandateRegistry:
         if not proposal_id or amount_minor <= 0 or not currency:
             raise MandateError("MANDATE_MALFORMED")
         actor = caller if caller is not None else Caller("SERVICE", "svc_mandates")
+        txn_id = transaction_id or f"txn_{ULID()}"
         now = datetime.now(UTC)
         async with self._tx(session) as tx:
             mandate_row = await tx.scalar(
@@ -555,7 +556,7 @@ class MandateRegistry:
                     "currency": currency,
                     "spent_after_minor": spent_after_minor,
                 },
-                transaction_id=transaction_id,
+                transaction_id=txn_id,
             )
             return self._reservation(spend_row, spent_after_minor=spent_after_minor)
 
@@ -570,6 +571,7 @@ class MandateRegistry:
         if not reservation_id:
             raise MandateError("NOT_FOUND")
         actor = caller if caller is not None else Caller("SERVICE", "svc_mandates")
+        txn_id = transaction_id or f"txn_{ULID()}"
         async with self._tx(session) as tx:
             mandate_id = await tx.scalar(
                 select(MandateSpendRow.mandate_id).where(
@@ -604,7 +606,7 @@ class MandateRegistry:
                 "SPEND_COMMITTED",
                 {"mandate_id": row.mandate_id},
                 {"reservation_id": row.reservation_id},
-                transaction_id=transaction_id,
+                transaction_id=txn_id,
             )
             if mandate_row is not None and mandate_row.status == "ACTIVE":
                 committed = (
@@ -631,7 +633,7 @@ class MandateRegistry:
                         "MANDATE_EXHAUSTED",
                         {"mandate_id": mandate_row.mandate_id},
                         {"spent_minor": committed_spent, "txn_count": committed_count},
-                        transaction_id=transaction_id,
+                        transaction_id=txn_id,
                     )
             return self._reservation(row)
 
@@ -647,6 +649,7 @@ class MandateRegistry:
         if not reservation_id:
             raise MandateError("NOT_FOUND")
         actor = caller if caller is not None else Caller("SERVICE", "svc_mandates")
+        txn_id = transaction_id or f"txn_{ULID()}"
         async with self._tx(session) as tx:
             row = await tx.scalar(
                 select(MandateSpendRow)
@@ -667,6 +670,6 @@ class MandateRegistry:
                 "SPEND_RELEASED",
                 {"mandate_id": row.mandate_id},
                 {"reservation_id": row.reservation_id, "reason": reason},
-                transaction_id=transaction_id,
+                transaction_id=txn_id,
             )
             return self._reservation(row)
