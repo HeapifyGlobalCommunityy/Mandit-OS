@@ -56,6 +56,7 @@ from mandit.evidence.service import (
     EvidenceError,
     LedgerConfigurationError,
     LedgerService,
+    SnapshotIntegrityError,
     SnapshotNotFoundError,
     TransactionNotFoundError,
     _maybe_await,
@@ -1153,18 +1154,41 @@ async def export_bundle_endpoint(
             )
         )
         verified_snapshots: list[BundleSnapshot] = []
+        verified_by_id: dict[str, BundleSnapshot] = {}
         for (sid,) in snap_id_res.all():
             snap_rec = await load_snapshot(sess, str(sid))
-            verified_snapshots.append(
-                BundleSnapshot(
-                    snapshot_id=snap_rec.snapshot_id,
-                    transaction_id=snap_rec.transaction_id,
-                    kind=snap_rec.kind,
-                    digest=snap_rec.digest,
-                    body=cast(dict[str, Any], _sanitize_value(snap_rec.body)),
-                    created_at=snap_rec.created_at,
-                )
+            b_snap = BundleSnapshot(
+                snapshot_id=snap_rec.snapshot_id,
+                transaction_id=snap_rec.transaction_id,
+                kind=snap_rec.kind,
+                digest=snap_rec.digest,
+                body=cast(dict[str, Any], _sanitize_value(snap_rec.body)),
+                created_at=snap_rec.created_at,
             )
+            verified_snapshots.append(b_snap)
+            verified_by_id[b_snap.snapshot_id] = b_snap
+
+        # Fail closed if any ledger event references a missing or inconsistent snapshot.
+        for ev in chain_evs:
+            if ev.event_type == "DECISION_MADE":
+                ref_sid = ev.payload.get("inputs_snapshot_id")
+                ref_hash = ev.payload.get("inputs_hash")
+                if not isinstance(ref_sid, str) or ref_sid not in verified_by_id:
+                    raise SnapshotNotFoundError(str(ref_sid or "missing_inputs_snapshot_id"))
+                if (
+                    isinstance(ref_hash, str)
+                    and ref_hash
+                    and verified_by_id[ref_sid].digest != ref_hash
+                ):
+                    raise SnapshotIntegrityError(
+                        snapshot_id=ref_sid,
+                        expected=ref_hash,
+                        actual=verified_by_id[ref_sid].digest,
+                    )
+            elif ev.event_type in {"CHECKOUT_SNAPSHOT", "VERIFICATION_COMPLETED"}:
+                ref_sid = ev.payload.get("snapshot_id")
+                if isinstance(ref_sid, str) and ref_sid and ref_sid not in verified_by_id:
+                    raise SnapshotNotFoundError(ref_sid)
 
         explanation = await explain(sess, transaction_id, emit_event=False)
         verification = await svc.verify(sess, transaction_id=transaction_id)
@@ -1197,4 +1221,5 @@ async def export_bundle_endpoint(
         )
         return _ok_response(request_id, bundle)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)

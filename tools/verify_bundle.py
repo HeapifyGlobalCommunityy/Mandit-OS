@@ -1,14 +1,24 @@
 """Standalone offline verifier for Mandit OS exported evidence bundles.
 
 Implements docs/modules/05-evidence-and-experience.md §6.7 without requiring access to the
-Mandit OS backend, database, or network. Verifies bundle structure, JCS SHA-256 payload and
-event hashes, chain linkage, Ed25519 signatures via included public keys, snapshot digests,
-cross-artifact consistency, and citation validity.
+Mandit OS backend, database, or network.
+
+Security model:
+- External trust anchor (`--trusted-keys`): Verifies Ed25519 event signatures strictly using
+  externally supplied trusted public keys and authenticates embedded `bundle.public_keys`
+  against `--trusted-keys`. Never trusts a public key merely because it appears in the bundle.
+- Signed vs. unsigned separation:
+  - Cryptographically authenticated evidence: `events` (JCS SHA-256 `payload_hash` and
+    `event_hash`, Ed25519 signatures, `prev_hash` linkage, and `TRANSACTION_CLOSED`
+    ordered `event_hashes` commitment) plus referenced `snapshots` (`digest == sha256(JCS(body))`).
+  - Unsigned derived metadata: `transaction` summary, `explanation`, and server `verification`
+    blocks are never signed and cannot elevate or fail cryptographic verification; discrepancies
+    are surfaced strictly as `metadata_warnings`.
 
 Usage:
-    python tools/verify_bundle.py path/to/bundle.json
-    python tools/verify_bundle.py --json path/to/bundle.json
-    cat bundle.json | python tools/verify_bundle.py -
+    python tools/verify_bundle.py --trusted-keys trusted_keys.json path/to/bundle.json
+    python tools/verify_bundle.py --trusted-keys trusted_keys.json --json path/to/bundle.json
+    python tools/verify_bundle.py --trusted-keys trusted_keys.json --allow-legacy-uncommitted b.json
 """
 
 from __future__ import annotations
@@ -26,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 GENESIS = "sha256:" + "0" * 64
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -34,8 +45,6 @@ _REQUIRED_TOP_LEVEL_KEYS: tuple[str, ...] = (
     "bundle_version",
     "events",
     "snapshots",
-    "explanation",
-    "verification",
     "public_keys",
 )
 _REQUIRED_EVENT_KEYS: tuple[str, ...] = (
@@ -62,14 +71,16 @@ _REQUIRED_SNAPSHOT_KEYS: tuple[str, ...] = (
     "body",
     "created_at",
 )
-_REQUIRED_EXPLANATION_KEYS: tuple[str, ...] = (
-    "transaction_id",
-    "outcome",
-    "headline",
-    "body",
-    "template_version",
-    "sources",
+_POST_CLOSURE_AUDIT_TYPES: frozenset[str] = frozenset(
+    {
+        "EXPLANATION_GENERATED",
+        "REPLAY_PERFORMED",
+        "REPLAY_DIVERGED",
+        "LEDGER_VERIFIED",
+        "LEDGER_TAMPER_DETECTED",
+    }
 )
+_ALLOWED_KEY_COMPONENTS: frozenset[str] = frozenset({"ledger", "policy", "token", "kya"})
 
 
 @dataclass(frozen=True)
@@ -95,7 +106,12 @@ class BundleVerificationErrorItem:
 
 @dataclass(frozen=True)
 class BundleVerificationReport:
-    """Structured result returned by `verify_bundle()`."""
+    """Structured result returned by `verify_bundle()`.
+
+    `verified`, `status`, and `errors` cover strictly the cryptographically authenticated
+    evidence (`events`, `snapshots`, `public_keys` vs `--trusted-keys`). Unsigned server-derived
+    blocks (`transaction`, `explanation`, `verification`) populate only `metadata_warnings`.
+    """
 
     verified: bool
     status: str
@@ -106,6 +122,7 @@ class BundleVerificationReport:
     first_seq: int | None
     last_seq: int | None
     errors: list[BundleVerificationErrorItem] = field(default_factory=list)
+    metadata_warnings: list[str] = field(default_factory=list)
     exit_code: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,6 +136,7 @@ class BundleVerificationReport:
             "first_seq": self.first_seq,
             "last_seq": self.last_seq,
             "errors": [err.to_dict() for err in self.errors],
+            "metadata_warnings": list(self.metadata_warnings),
         }
 
 
@@ -179,21 +197,84 @@ def _is_pos_int(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val >= 1
 
 
-def _parse_public_keys(
-    public_keys_raw: Any,
+def _pub_bytes(key: ed25519.Ed25519PublicKey) -> bytes:
+    return key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+def parse_trusted_keys(raw: Any) -> dict[str, dict[str, ed25519.Ed25519PublicKey]]:
+    """Parse external trusted verification keys configuration strictly.
+
+    Accepts either:
+    - Component-grouped mapping: `{"ledger": {"kid": "<b64url>"}, "policy": {...}, ...}`
+    - Flat ledger key mapping: `{"kid": "<b64url>", ...}`
+    """
+    if not isinstance(raw, Mapping) or not raw:
+        raise ValueError("Trusted keys configuration must be a non-empty JSON object")
+
+    grouped: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
+    if all(isinstance(v, str) for v in raw.values()):
+        grouped["ledger"] = {}
+        for kid, encoded in raw.items():
+            if not _is_non_empty_str(kid):
+                raise ValueError("Trusted key_id must be a non-empty string")
+            raw_pub = _decode_fixed_b64url(encoded, 32)
+            grouped["ledger"][str(kid)] = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
+        return grouped
+
+    for component, key_map in raw.items():
+        if not isinstance(component, str) or component not in _ALLOWED_KEY_COMPONENTS:
+            raise ValueError(f"Unsupported trusted key component: {component!r}")
+        if not isinstance(key_map, Mapping):
+            raise ValueError(f"Trusted keys for '{component}' must be a JSON object")
+        parsed_map: dict[str, ed25519.Ed25519PublicKey] = {}
+        for kid, encoded in key_map.items():
+            if not _is_non_empty_str(kid) or not isinstance(encoded, str):
+                raise ValueError(f"Invalid entry in trusted keys for '{component}'")
+            raw_pub = _decode_fixed_b64url(encoded, 32)
+            parsed_map[str(kid)] = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
+        if parsed_map:
+            grouped[component] = parsed_map
+
+    if not grouped.get("ledger"):
+        raise ValueError("Trusted keys configuration must include at least one 'ledger' public key")
+    return grouped
+
+
+def load_trusted_keys_file(path_str: str) -> dict[str, dict[str, ed25519.Ed25519PublicKey]]:
+    """Read and validate external trusted public keys JSON from `path_str`."""
+    raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    return parse_trusted_keys(raw)
+
+
+def _validate_and_authenticate_embedded_keys(
+    embedded_raw: Any,
+    trusted_keys: Mapping[str, Mapping[str, ed25519.Ed25519PublicKey]],
     errors: list[BundleVerificationErrorItem],
-) -> dict[str, dict[str, ed25519.Ed25519PublicKey]]:
-    if not isinstance(public_keys_raw, Mapping):
+) -> None:
+    """Verify embedded `bundle.public_keys` strictly against external `trusted_keys`.
+
+    Rejects unknown key IDs, substituted keys, malformed keys, or empty `ledger` maps.
+    """
+    if not isinstance(embedded_raw, Mapping):
         errors.append(
             BundleVerificationErrorItem(
                 code="BUNDLE_MALFORMED",
                 message="'public_keys' must be a JSON object",
             )
         )
-        return {}
+        return
 
-    parsed: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
-    for component, key_map in public_keys_raw.items():
+    embedded_ledger = embedded_raw.get("ledger")
+    if not isinstance(embedded_ledger, Mapping) or not embedded_ledger:
+        errors.append(
+            BundleVerificationErrorItem(
+                code="UNTRUSTED_PUBLIC_KEY",
+                message="Bundle missing embedded 'public_keys.ledger' entries",
+            )
+        )
+        return
+
+    for component, key_map in embedded_raw.items():
         if not isinstance(component, str) or not isinstance(key_map, Mapping):
             errors.append(
                 BundleVerificationErrorItem(
@@ -202,55 +283,164 @@ def _parse_public_keys(
                 )
             )
             continue
-        parsed_map: dict[str, ed25519.Ed25519PublicKey] = {}
+
+        trusted_comp = trusted_keys.get(component)
+        if trusted_comp is None:
+            if key_map:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="UNTRUSTED_PUBLIC_KEY",
+                        message=(f"Bundle contains '{component}' public keys not in trusted_keys"),
+                    )
+                )
+            continue
+
         for kid, encoded in key_map.items():
             if not _is_non_empty_str(kid):
                 errors.append(
                     BundleVerificationErrorItem(
                         code="BUNDLE_MALFORMED",
-                        message=f"Invalid key_id in public_keys.{component}",
+                        message=f"Invalid key_id in bundle public_keys.{component}",
                     )
                 )
                 continue
             try:
                 raw_pub = _decode_fixed_b64url(encoded, 32)
-                parsed_map[kid] = ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
+                ed25519.Ed25519PublicKey.from_public_bytes(raw_pub)
             except Exception as exc:
                 errors.append(
                     BundleVerificationErrorItem(
                         code="INVALID_PUBLIC_KEY",
-                        message=f"Invalid Ed25519 public key '{component}.{kid}': {exc}",
+                        message=f"Malformed embedded public key '{component}.{kid}': {exc}",
                     )
                 )
-        parsed[component] = parsed_map
+                continue
 
-    if not parsed.get("ledger"):
-        errors.append(
-            BundleVerificationErrorItem(
-                code="MISSING_PUBLIC_KEY",
-                message="'public_keys.ledger' must contain at least one Ed25519 public key",
-            )
-        )
+            trusted_pub = trusted_comp.get(kid)
+            if trusted_pub is None:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="UNTRUSTED_PUBLIC_KEY",
+                        message=f"Embedded key '{component}.{kid}' is not in trusted_keys",
+                    )
+                )
+            elif _pub_bytes(trusted_pub) != raw_pub:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="KEY_SUBSTITUTION",
+                        message=(
+                            f"Embedded key '{component}.{kid}' does not match "
+                            "externally trusted public key"
+                        ),
+                    )
+                )
 
-    return parsed
 
-
-def _resolve_bundle_txn_id(bundle: Mapping[str, Any]) -> str | None:
-    ver = bundle.get("verification")
-    if isinstance(ver, Mapping) and _is_non_empty_str(ver.get("transaction_id")):
-        return str(ver["transaction_id"])
-    txn = bundle.get("transaction")
-    if isinstance(txn, Mapping) and _is_non_empty_str(txn.get("transaction_id")):
-        return str(txn["transaction_id"])
-    exp = bundle.get("explanation")
-    if isinstance(exp, Mapping) and _is_non_empty_str(exp.get("transaction_id")):
-        return str(exp["transaction_id"])
+def _resolve_signed_txn_id(events: Sequence[Any]) -> str | None:
+    """Resolve transaction_id from signed event records (never from unsigned metadata)."""
+    for ev in events:
+        if isinstance(ev, Mapping) and _is_non_empty_str(ev.get("transaction_id")):
+            return str(ev["transaction_id"])
     return None
 
 
-def verify_bundle(bundle: Any) -> BundleVerificationReport:
-    """Cryptographically and structurally verify a Mandit OS JSON evidence bundle offline."""
+def _collect_metadata_warnings(
+    bundle: Mapping[str, Any],
+    *,
+    signed_txn_id: str | None,
+    seen_event_ids: set[str],
+    checked_events: int,
+    first_seq: int | None,
+    last_seq: int | None,
+) -> list[str]:
+    """Inspect unsigned derived blocks (`transaction`, `explanation`, `verification`).
+
+    Produces informational `metadata_warnings` without altering cryptographic truth.
+    """
+    warnings: list[str] = []
+
+    transaction = bundle.get("transaction")
+    if isinstance(transaction, Mapping):
+        if signed_txn_id is not None and transaction.get("transaction_id") != signed_txn_id:
+            warnings.append(
+                f"Unsigned transaction metadata id {transaction.get('transaction_id')!r} "
+                f"disagrees with signed events {signed_txn_id!r}"
+            )
+        raw_ec = transaction.get("event_count")
+        if isinstance(raw_ec, int) and not isinstance(raw_ec, bool) and raw_ec != checked_events:
+            warnings.append(
+                f"Unsigned transaction.event_count ({raw_ec}) != verified events ({checked_events})"
+            )
+
+    explanation = bundle.get("explanation")
+    if isinstance(explanation, Mapping):
+        if signed_txn_id is not None and explanation.get("transaction_id") != signed_txn_id:
+            warnings.append(
+                f"Unsigned explanation.transaction_id {explanation.get('transaction_id')!r} "
+                f"disagrees with signed events {signed_txn_id!r}"
+            )
+        sources = explanation.get("sources")
+        if isinstance(sources, list):
+            for src in sources:
+                if isinstance(src, Mapping) and _is_non_empty_str(src.get("event_id")):
+                    ref_id = str(src["event_id"])
+                    if ref_id not in seen_event_ids:
+                        warnings.append(
+                            f"Unsigned explanation source cites absent event_id '{ref_id}'"
+                        )
+
+    verification = bundle.get("verification")
+    if isinstance(verification, Mapping):
+        if verification.get("status") != "VERIFIED":
+            warnings.append(
+                f"Unsigned server verification.status reported {verification.get('status')!r}"
+            )
+        if first_seq is not None and last_seq is not None:
+            v_first = verification.get("first_seq")
+            v_last = verification.get("last_seq")
+            if v_first != first_seq or v_last != last_seq:
+                warnings.append(
+                    f"Unsigned verification seq bounds ({v_first}, {v_last}) differ "
+                    f"from verified events ({first_seq}, {last_seq})"
+                )
+
+    return warnings
+
+
+def verify_bundle(
+    bundle: Any,
+    *,
+    trusted_keys: Mapping[str, Mapping[str, ed25519.Ed25519PublicKey]],
+    allow_legacy_uncommitted: bool = False,
+) -> BundleVerificationReport:
+    """Cryptographically verify an exported JSON evidence bundle using external `trusted_keys`.
+
+    `trusted_keys` is mandatory: public keys embedded inside the bundle are authenticated
+    against `trusted_keys`, and all event signatures are checked strictly against
+    `trusted_keys["ledger"]`.
+    """
     errors: list[BundleVerificationErrorItem] = []
+
+    trusted_ledger = trusted_keys.get("ledger") if isinstance(trusted_keys, Mapping) else None
+    if not trusted_ledger:
+        errors.append(
+            BundleVerificationErrorItem(
+                code="MISSING_TRUSTED_KEYS",
+                message="External 'trusted_keys.ledger' is required for offline verification",
+            )
+        )
+        return BundleVerificationReport(
+            verified=False,
+            status="FAILED",
+            bundle_version=None,
+            transaction_id=None,
+            checked_events=0,
+            checked_snapshots=0,
+            first_seq=None,
+            last_seq=None,
+            errors=errors,
+            exit_code=2,
+        )
 
     if not isinstance(bundle, Mapping):
         errors.append(
@@ -286,7 +476,7 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
             bundle_version=(
                 str(bundle.get("bundle_version")) if "bundle_version" in bundle else None
             ),
-            transaction_id=_resolve_bundle_txn_id(bundle),
+            transaction_id=None,
             checked_events=0,
             checked_snapshots=0,
             first_seq=None,
@@ -306,9 +496,6 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
 
     raw_events = bundle.get("events")
     raw_snapshots = bundle.get("snapshots")
-    explanation = bundle.get("explanation")
-    verification = bundle.get("verification")
-    transaction = bundle.get("transaction")
 
     structural_error = False
     if not isinstance(raw_events, list):
@@ -325,34 +512,13 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
             )
         )
         structural_error = True
-    if not isinstance(explanation, Mapping):
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_MALFORMED", message="'explanation' must be a JSON object"
-            )
-        )
-        structural_error = True
-    if not isinstance(verification, Mapping):
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_MALFORMED", message="'verification' must be a JSON object"
-            )
-        )
-        structural_error = True
-    if transaction is not None and not isinstance(transaction, Mapping):
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_MALFORMED", message="'transaction' must be null or a JSON object"
-            )
-        )
-        structural_error = True
 
     if structural_error:
         return BundleVerificationReport(
             verified=False,
             status="MALFORMED",
             bundle_version=str(bundle_version) if bundle_version is not None else None,
-            transaction_id=_resolve_bundle_txn_id(bundle),
+            transaction_id=None,
             checked_events=0,
             checked_snapshots=0,
             first_seq=None,
@@ -363,82 +529,11 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
 
     assert isinstance(raw_events, list)
     assert isinstance(raw_snapshots, list)
-    assert isinstance(explanation, Mapping)
-    assert isinstance(verification, Mapping)
 
-    txn_id = _resolve_bundle_txn_id(bundle)
-    parsed_keys = _parse_public_keys(bundle.get("public_keys"), errors)
-    ledger_keys = parsed_keys.get("ledger", {})
+    signed_txn_id = _resolve_signed_txn_id(raw_events)
+    _validate_and_authenticate_embedded_keys(bundle.get("public_keys"), trusted_keys, errors)
 
-    # Validate verification summary consistency
-    ver_status = verification.get("status")
-    if ver_status != "VERIFIED":
-        errors.append(
-            BundleVerificationErrorItem(
-                code="VERIFICATION_NOT_VERIFIED",
-                message=f"Embedded verification.status is {ver_status!r}, expected 'VERIFIED'",
-            )
-        )
-    ver_failures = verification.get("failures")
-    if not isinstance(ver_failures, list) or ver_failures:
-        errors.append(
-            BundleVerificationErrorItem(
-                code="VERIFICATION_FAILURES_PRESENT",
-                message="Embedded verification.failures is non-empty or malformed",
-            )
-        )
-
-    # Validate explanation structure
-    missing_exp = [k for k in _REQUIRED_EXPLANATION_KEYS if k not in explanation]
-    if missing_exp:
-        errors.append(
-            BundleVerificationErrorItem(
-                code="MISSING_REQUIRED_FIELD",
-                message=f"explanation missing required field(s): {', '.join(missing_exp)}",
-            )
-        )
-    elif txn_id is not None and explanation.get("transaction_id") != txn_id:
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_INCONSISTENT",
-                message=(
-                    f"explanation.transaction_id {explanation.get('transaction_id')!r} "
-                    f"does not match bundle transaction_id {txn_id!r}"
-                ),
-            )
-        )
-
-    if isinstance(transaction, Mapping):
-        if txn_id is not None and transaction.get("transaction_id") != txn_id:
-            errors.append(
-                BundleVerificationErrorItem(
-                    code="BUNDLE_INCONSISTENT",
-                    message=(
-                        f"transaction.transaction_id {transaction.get('transaction_id')!r} "
-                        f"does not match bundle transaction_id {txn_id!r}"
-                    ),
-                )
-            )
-        chain_status = transaction.get("chain_status")
-        if chain_status is not None and chain_status != "VERIFIED":
-            errors.append(
-                BundleVerificationErrorItem(
-                    code="BUNDLE_INCONSISTENT",
-                    message=f"transaction.chain_status is {chain_status!r}, expected 'VERIFIED'",
-                )
-            )
-        raw_ec = transaction.get("event_count")
-        if isinstance(raw_ec, int) and not isinstance(raw_ec, bool) and raw_ec != len(raw_events):
-            errors.append(
-                BundleVerificationErrorItem(
-                    code="BUNDLE_INCONSISTENT",
-                    message=(
-                        f"transaction.event_count ({raw_ec}) != len(events) ({len(raw_events)})"
-                    ),
-                )
-            )
-
-    # Validate and verify snapshots
+    # Validate and cryptographically verify snapshots first so event references can enforce them.
     verified_snapshots: dict[str, str] = {}
     checked_snapshots = 0
     for idx, snap in enumerate(raw_snapshots):
@@ -465,11 +560,13 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
 
         sid = str(snap["snapshot_id"])
         snap_txn_id = snap.get("transaction_id")
-        if txn_id is not None and snap_txn_id != txn_id:
+        if signed_txn_id is not None and snap_txn_id != signed_txn_id:
             errors.append(
                 BundleVerificationErrorItem(
                     code="BUNDLE_INCONSISTENT",
-                    message=(f"Snapshot '{sid}' transaction_id {snap_txn_id!r} != {txn_id!r}"),
+                    message=(
+                        f"Snapshot '{sid}' transaction_id {snap_txn_id!r} != {signed_txn_id!r}"
+                    ),
                     snapshot_id=sid,
                 )
             )
@@ -500,8 +597,10 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
         else:
             verified_snapshots[sid] = digest
 
-    # Validate and verify events (structure, seq ordering, links, hashes, signatures)
+    # Verify events: structure, ordering, linkage, payload/event hashes, external-key signatures,
+    # closure event_hashes commitment, and referenced snapshots.
     seen_event_ids: set[str] = set()
+    valid_events: list[Mapping[str, Any]] = []
     prev_ev: Mapping[str, Any] | None = None
     first_seq: int | None = None
     last_seq: int | None = None
@@ -544,6 +643,7 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
             first_seq = seq
         last_seq = seq
         checked_events += 1
+        valid_events.append(ev)
 
         if ev_id in seen_event_ids:
             errors.append(
@@ -557,11 +657,11 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
         seen_event_ids.add(ev_id)
 
         ev_txn = ev.get("transaction_id")
-        if txn_id is not None and ev_txn != txn_id:
+        if signed_txn_id is not None and ev_txn != signed_txn_id:
             errors.append(
                 BundleVerificationErrorItem(
                     code="BUNDLE_INCONSISTENT",
-                    message=f"Event '{ev_id}' transaction_id {ev_txn!r} != {txn_id!r}",
+                    message=f"Event '{ev_id}' transaction_id {ev_txn!r} != {signed_txn_id!r}",
                     seq=seq,
                     event_id=ev_id,
                 )
@@ -578,22 +678,15 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
             )
             continue
 
-        if not isinstance(ev["actor"], Mapping) or not isinstance(ev["refs"], Mapping):
+        if (
+            not isinstance(ev["actor"], Mapping)
+            or not isinstance(ev["refs"], Mapping)
+            or not isinstance(ev["payload"], Mapping)
+        ):
             errors.append(
                 BundleVerificationErrorItem(
                     code="BUNDLE_MALFORMED",
-                    message=f"Event '{ev_id}' actor and refs must be JSON objects",
-                    seq=seq,
-                    event_id=ev_id,
-                )
-            )
-            continue
-
-        if not isinstance(ev["payload"], Mapping):
-            errors.append(
-                BundleVerificationErrorItem(
-                    code="BUNDLE_MALFORMED",
-                    message=f"Event '{ev_id}' payload must be a JSON object",
+                    message=f"Event '{ev_id}' actor, refs, and payload must be JSON objects",
                     seq=seq,
                     event_id=ev_id,
                 )
@@ -610,7 +703,6 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
                 )
             )
 
-        # Ordering and chain linkage checks
         if prev_ev is not None:
             prev_seq = int(prev_ev["seq"])
             if seq <= prev_seq:
@@ -646,7 +738,6 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
                 )
             )
 
-        # Payload hash check
         actual_payload_hash = sha256_digest(ev["payload"])
         if actual_payload_hash != ev["payload_hash"]:
             errors.append(
@@ -661,7 +752,6 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
                 )
             )
 
-        # Canonical event hash check
         try:
             canonical_occurred_at = _format_occurred_at(ev["occurred_at"])
         except Exception as exc:
@@ -704,10 +794,10 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
                 )
             )
 
-        # Signature verification against public_keys.ledger[signer_key_id]
+        # Signature verification ALWAYS uses externally supplied trusted_ledger keys.
         kid = ev.get("signer_key_id")
         sig_b64 = ev.get("signature")
-        if not _is_non_empty_str(kid):
+        if not isinstance(kid, str) or not kid.strip():
             errors.append(
                 BundleVerificationErrorItem(
                     code="LEDGER_SIGNATURE_INVALID",
@@ -716,11 +806,11 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
                     event_id=ev_id,
                 )
             )
-        elif kid not in ledger_keys:
+        elif kid not in trusted_ledger:
             errors.append(
                 BundleVerificationErrorItem(
-                    code="MISSING_PUBLIC_KEY",
-                    message=f"Public key for signer_key_id '{kid}' not present in bundle",
+                    code="UNTRUSTED_PUBLIC_KEY",
+                    message=f"Event seq={seq} signed by untrusted/unknown key_id '{kid}'",
                     seq=seq,
                     event_id=ev_id,
                 )
@@ -737,7 +827,7 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
         else:
             try:
                 sig_bytes = _b64url_decode(sig_b64)
-                ledger_keys[kid].verify(sig_bytes, str(ev["event_hash"]).encode("utf-8"))
+                trusted_ledger[kid].verify(sig_bytes, str(ev["event_hash"]).encode("utf-8"))
             except Exception:
                 errors.append(
                     BundleVerificationErrorItem(
@@ -748,114 +838,185 @@ def verify_bundle(bundle: Any) -> BundleVerificationReport:
                     )
                 )
 
-        # Cross-check referenced decision_inputs snapshot digest if snapshot present in bundle
+        # Enforce snapshot existence & digest consistency for every snapshot-referencing event.
         if ev["event_type"] == "DECISION_MADE":
             snap_ref = ev["payload"].get("inputs_snapshot_id")
             hash_ref = ev["payload"].get("inputs_hash")
-            if isinstance(snap_ref, str) and snap_ref in verified_snapshots:
-                if isinstance(hash_ref, str) and verified_snapshots[snap_ref] != hash_ref:
-                    errors.append(
-                        BundleVerificationErrorItem(
-                            code="SNAPSHOT_DIGEST_MISMATCH",
-                            message=(
-                                f"DECISION_MADE inputs_hash {hash_ref} disagrees with snapshot "
-                                f"'{snap_ref}' digest {verified_snapshots[snap_ref]}"
-                            ),
-                            seq=seq,
-                            event_id=ev_id,
-                            snapshot_id=snap_ref,
-                        )
+            if not _is_non_empty_str(snap_ref) or snap_ref not in verified_snapshots:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="MISSING_SNAPSHOT",
+                        message=(
+                            f"DECISION_MADE at seq={seq} references missing or invalid "
+                            f"snapshot '{snap_ref}'"
+                        ),
+                        seq=seq,
+                        event_id=ev_id,
+                        snapshot_id=str(snap_ref) if isinstance(snap_ref, str) else None,
                     )
+                )
+            elif isinstance(hash_ref, str) and verified_snapshots[snap_ref] != hash_ref:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="SNAPSHOT_DIGEST_MISMATCH",
+                        message=(
+                            f"DECISION_MADE inputs_hash {hash_ref} disagrees with snapshot "
+                            f"'{snap_ref}' digest {verified_snapshots[snap_ref]}"
+                        ),
+                        seq=seq,
+                        event_id=ev_id,
+                        snapshot_id=snap_ref,
+                    )
+                )
+        elif ev["event_type"] in {"CHECKOUT_SNAPSHOT", "VERIFICATION_COMPLETED"}:
+            snap_ref = ev["payload"].get("snapshot_id")
+            if _is_non_empty_str(snap_ref) and snap_ref not in verified_snapshots:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="MISSING_SNAPSHOT",
+                        message=(
+                            f"{ev['event_type']} at seq={seq} references missing or invalid "
+                            f"snapshot '{snap_ref}'"
+                        ),
+                        seq=seq,
+                        event_id=ev_id,
+                        snapshot_id=str(snap_ref),
+                    )
+                )
 
         prev_ev = ev
 
-    # Cross-check explanation sources cite events present in bundle
-    sources = explanation.get("sources")
-    if isinstance(sources, list):
-        for s_idx, src in enumerate(sources):
-            if not isinstance(src, Mapping) or not _is_non_empty_str(src.get("event_id")):
+    metadata_warnings = _collect_metadata_warnings(
+        bundle,
+        signed_txn_id=signed_txn_id,
+        seen_event_ids=seen_event_ids,
+        checked_events=checked_events,
+        first_seq=first_seq,
+        last_seq=last_seq,
+    )
+
+    # Verify transaction-level ordered membership commitment in TRANSACTION_CLOSED.
+    closure_indices = [
+        i for i, ev in enumerate(valid_events) if ev["event_type"] == "TRANSACTION_CLOSED"
+    ]
+    if len(closure_indices) > 1:
+        errors.append(
+            BundleVerificationErrorItem(
+                code="TXN_COMMITMENT_MISMATCH",
+                message="Bundle contains duplicate TRANSACTION_CLOSED events",
+            )
+        )
+    elif len(closure_indices) == 1:
+        close_idx = closure_indices[0]
+        close_ev = valid_events[close_idx]
+        pre_closure_hashes = [str(ev["event_hash"]) for ev in valid_events[:close_idx]]
+
+        for post_ev in valid_events[close_idx + 1 :]:
+            if post_ev["event_type"] not in _POST_CLOSURE_AUDIT_TYPES:
                 errors.append(
                     BundleVerificationErrorItem(
-                        code="BUNDLE_MALFORMED",
-                        message=f"explanation.sources[{s_idx}] must include non-empty event_id",
-                    )
-                )
-                continue
-            ref_id = str(src["event_id"])
-            if ref_id not in seen_event_ids:
-                errors.append(
-                    BundleVerificationErrorItem(
-                        code="BUNDLE_INCONSISTENT",
-                        message=f"explanation source references missing event_id '{ref_id}'",
-                        event_id=ref_id,
+                        code="TXN_COMMITMENT_MISMATCH",
+                        message=(
+                            f"Unexpected non-audit event '{post_ev['event_type']}' "
+                            f"at seq={post_ev['seq']} after TRANSACTION_CLOSED"
+                        ),
+                        seq=int(post_ev["seq"]),
+                        event_id=str(post_ev["event_id"]),
                     )
                 )
 
-    # Cross-check verification sequence boundaries against exported events
-    ver_checked = verification.get("checked_events")
-    if not isinstance(ver_checked, int) or isinstance(ver_checked, bool) or ver_checked < 0:
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_MALFORMED",
-                message="verification.checked_events must be a non-negative integer",
-            )
-        )
-    elif ver_checked < checked_events:
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_INCONSISTENT",
-                message=(
-                    f"verification.checked_events ({ver_checked}) "
-                    f"< exported events ({checked_events})"
-                ),
-            )
-        )
-
-    if raw_events and first_seq is not None and last_seq is not None:
-        v_first = verification.get("first_seq")
-        v_last = verification.get("last_seq")
-        if v_first != first_seq or v_last != last_seq:
+        committed = close_ev["payload"].get("event_hashes")
+        if committed is None:
+            if not allow_legacy_uncommitted:
+                errors.append(
+                    BundleVerificationErrorItem(
+                        code="MISSING_CLOSURE_COMMITMENT",
+                        message=(
+                            "TRANSACTION_CLOSED is missing ordered 'event_hashes' commitment; "
+                            "pass --allow-legacy-uncommitted for historical bundles"
+                        ),
+                        seq=int(close_ev["seq"]),
+                        event_id=str(close_ev["event_id"]),
+                    )
+                )
+            else:
+                metadata_warnings.append(
+                    "Legacy compatibility mode: TRANSACTION_CLOSED lacks 'event_hashes' commitment"
+                )
+        elif not isinstance(committed, list) or not all(
+            isinstance(h, str) and _SHA256_RE.fullmatch(h) for h in committed
+        ):
             errors.append(
                 BundleVerificationErrorItem(
-                    code="BUNDLE_INCONSISTENT",
+                    code="TXN_COMMITMENT_MISMATCH",
+                    message="TRANSACTION_CLOSED 'event_hashes' must be a list of SHA-256 digests",
+                    seq=int(close_ev["seq"]),
+                    event_id=str(close_ev["event_id"]),
+                )
+            )
+        elif committed != pre_closure_hashes:
+            errors.append(
+                BundleVerificationErrorItem(
+                    code="TXN_COMMITMENT_MISMATCH",
                     message=(
-                        f"verification seq bounds ({v_first}, {v_last}) do not match "
-                        f"exported events ({first_seq}, {last_seq})"
+                        f"Transaction event membership mismatch: closure commits to "
+                        f"{len(committed)} event(s), bundle holds {len(pre_closure_hashes)} "
+                        "pre-closure event(s) in different order/set"
+                    ),
+                    seq=int(close_ev["seq"]),
+                    event_id=str(close_ev["event_id"]),
+                )
+            )
+    else:
+        if not allow_legacy_uncommitted:
+            errors.append(
+                BundleVerificationErrorItem(
+                    code="MISSING_CLOSURE_COMMITMENT",
+                    message=(
+                        "Bundle lacks TRANSACTION_CLOSED event-hash commitment; "
+                        "pass --allow-legacy-uncommitted for unclosed/historical bundles"
                     ),
                 )
             )
-    elif not raw_events and verification.get("checked_events", 0) != 0:
-        errors.append(
-            BundleVerificationErrorItem(
-                code="BUNDLE_INCONSISTENT",
-                message="Bundle contains zero events while verification.checked_events > 0",
+        else:
+            metadata_warnings.append(
+                "Legacy compatibility mode: bundle verified without TRANSACTION_CLOSED commitment"
             )
-        )
 
     verified = len(errors) == 0
     return BundleVerificationReport(
         verified=verified,
         status="VERIFIED" if verified else "FAILED",
         bundle_version=str(bundle_version),
-        transaction_id=txn_id,
+        transaction_id=signed_txn_id,
         checked_events=checked_events,
         checked_snapshots=checked_snapshots,
         first_seq=first_seq,
         last_seq=last_seq,
         errors=errors,
+        metadata_warnings=metadata_warnings,
         exit_code=0 if verified else 1,
     )
 
 
-def verify_bundle_file(path_str: str) -> BundleVerificationReport:
-    """Read a JSON bundle from a file path (or '-' for stdin) and verify it offline."""
+def verify_bundle_file(
+    path_str: str,
+    *,
+    trusted_keys_path: str,
+    allow_legacy_uncommitted: bool = False,
+) -> BundleVerificationReport:
+    """Read a JSON bundle and external trusted keys from disk and verify offline."""
+    trusted_keys = load_trusted_keys_file(trusted_keys_path)
     if path_str == "-":
         raw_text = sys.stdin.read()
     else:
-        bundle_path = Path(path_str)
-        raw_text = bundle_path.read_text(encoding="utf-8")
+        raw_text = Path(path_str).read_text(encoding="utf-8")
     parsed = json.loads(raw_text)
-    return verify_bundle(parsed)
+    return verify_bundle(
+        parsed,
+        trusted_keys=trusted_keys,
+        allow_legacy_uncommitted=allow_legacy_uncommitted,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -865,6 +1026,17 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "bundle_path",
         help="Path to exported bundle JSON file, or '-' to read from stdin.",
+    )
+    parser.add_argument(
+        "--trusted-keys",
+        required=True,
+        dest="trusted_keys_path",
+        help="Path to external trusted Ed25519 public keys JSON configuration.",
+    )
+    parser.add_argument(
+        "--allow-legacy-uncommitted",
+        action="store_true",
+        help="Allow historical bundles missing TRANSACTION_CLOSED.event_hashes commitment.",
     )
     parser.add_argument(
         "--json",
@@ -881,8 +1053,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     try:
-        report = verify_bundle_file(args.bundle_path)
-    except OSError as exc:
+        report = verify_bundle_file(
+            args.bundle_path,
+            trusted_keys_path=args.trusted_keys_path,
+            allow_legacy_uncommitted=bool(args.allow_legacy_uncommitted),
+        )
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
         err_report = BundleVerificationReport(
             verified=False,
             status="ERROR",
@@ -892,31 +1068,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             checked_snapshots=0,
             first_seq=None,
             last_seq=None,
-            errors=[BundleVerificationErrorItem(code="FILE_ERROR", message=str(exc))],
+            errors=[BundleVerificationErrorItem(code="INPUT_ERROR", message=str(exc))],
             exit_code=2,
         )
         if args.json_output:
             print(json.dumps(err_report.to_dict(), indent=2))
         else:
-            print(f"ERROR: Cannot read bundle: {exc}", file=sys.stderr)
-        return 2
-    except json.JSONDecodeError as exc:
-        err_report = BundleVerificationReport(
-            verified=False,
-            status="MALFORMED",
-            bundle_version=None,
-            transaction_id=None,
-            checked_events=0,
-            checked_snapshots=0,
-            first_seq=None,
-            last_seq=None,
-            errors=[BundleVerificationErrorItem(code="INVALID_JSON", message=str(exc))],
-            exit_code=2,
-        )
-        if args.json_output:
-            print(json.dumps(err_report.to_dict(), indent=2))
-        else:
-            print(f"ERROR: Malformed JSON bundle: {exc}", file=sys.stderr)
+            print(f"ERROR: Cannot verify bundle: {exc}", file=sys.stderr)
         return 2
 
     if args.json_output:
@@ -927,6 +1085,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"events={report.checked_events} snapshots={report.checked_snapshots} "
             f"seq={report.first_seq}..{report.last_seq}"
         )
+        for warn in report.metadata_warnings:
+            print(f"  NOTE (unsigned metadata): {warn}")
     else:
         print(f"FAILED transaction={report.transaction_id or '-'} errors={len(report.errors)}")
         for item in report.errors:
