@@ -25,12 +25,16 @@ from typing import Annotated, Any, Literal, cast
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, or_, select
 from ulid import ULID
 
 from mandit.common import events
 from mandit.common.events import EventValidationError
 from mandit.evidence.explain import explain
+from mandit.evidence.keys import (
+    export_public_key_map_b64,
+    load_component_public_keys_from_env,
+)
 from mandit.evidence.models import (
     LedgerEventModel,
     LedgerPayloadModel,
@@ -40,6 +44,7 @@ from mandit.evidence.models import (
 )
 from mandit.evidence.replay import DecisionNotFoundError, PolicyVersionUnavailableError, replay
 from mandit.evidence.schemas import (
+    ChainStatus,
     ChainVerification,
     Explanation,
     LedgerEventEnvelope,
@@ -51,6 +56,7 @@ from mandit.evidence.service import (
     EvidenceError,
     LedgerConfigurationError,
     LedgerService,
+    SnapshotIntegrityError,
     SnapshotNotFoundError,
     TransactionNotFoundError,
     _maybe_await,
@@ -168,6 +174,7 @@ class TransactionSummary(BaseModel):
     opened_at: datetime
     closed_at: datetime | None = None
     event_count: int = 0
+    chain_status: ChainStatus | None = None
 
 
 class TransactionListResponse(BaseModel):
@@ -297,7 +304,9 @@ def _request_id(request: Request) -> str:
 def _rfc3339(value: Any) -> Any:
     if isinstance(value, datetime):
         dt = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
-        return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        # Preserve sub-millisecond precision so exported ledger events hash identically.
+        spec = "microseconds" if dt.microsecond % 1000 != 0 else "milliseconds"
+        return dt.isoformat(timespec=spec).replace("+00:00", "Z")
     return value
 
 
@@ -444,6 +453,9 @@ async def _load_transaction_row(session: Any, transaction_id: str) -> Transactio
 async def _enrich_summaries(
     session: Any,
     rows: list[TransactionModel],
+    *,
+    ledger_service: LedgerService | None = None,
+    precomputed_chain_status: Mapping[str, ChainStatus] | None = None,
 ) -> dict[str, TransactionSummary]:
     if not rows:
         return {}
@@ -479,6 +491,12 @@ async def _enrich_summaries(
         if e.transaction_id in events_by_txn:
             events_by_txn[e.transaction_id].append(e)
 
+    prefix_failures: list[Any] | None = None
+    if ledger_service is not None and precomputed_chain_status is None and ev_rows:
+        max_seq = max(int(e.seq) for e in ev_rows)
+        prefix_ver = await ledger_service.verify_prefix_cached(session, target_seq=max_seq)
+        prefix_failures = prefix_ver.failures
+
     summaries: dict[str, TransactionSummary] = {}
     for row in rows:
         tid = row.transaction_id
@@ -504,6 +522,20 @@ async def _enrich_summaries(
                 if currency is None and isinstance(pl.get("currency"), str):
                     currency = pl["currency"]
 
+        computed_chain_status: ChainStatus | None = None
+        if precomputed_chain_status is not None and tid in precomputed_chain_status:
+            computed_chain_status = precomputed_chain_status[tid]
+        elif ledger_service is not None:
+            if not txn_events:
+                computed_chain_status = "VERIFIED"
+            else:
+                txn_last_seq = max(int(e.seq) for e in txn_events)
+                tampered = bool(
+                    prefix_failures
+                    and any(1 <= int(f.seq) <= txn_last_seq for f in prefix_failures)
+                )
+                computed_chain_status = "TAMPERED" if tampered else "VERIFIED"
+
         summaries[tid] = TransactionSummary(
             transaction_id=row.transaction_id,
             mandate_id=row.mandate_id,
@@ -517,8 +549,18 @@ async def _enrich_summaries(
             opened_at=ensure_tz(row.opened_at) or row.opened_at,
             closed_at=ensure_tz(row.closed_at) if row.closed_at is not None else None,
             event_count=len(txn_events),
+            chain_status=computed_chain_status,
         )
     return summaries
+
+
+async def _safe_rollback(session: Any) -> None:
+    """Roll back active transaction cleanly without masking the triggering error."""
+    if session is not None and hasattr(session, "rollback"):
+        try:
+            await _maybe_await(session.rollback())
+        except Exception:
+            logger.debug("Ignoring rollback error during exception mapping", exc_info=True)
 
 
 async def _emit_verification_event(
@@ -652,6 +694,7 @@ async def open_transaction_endpoint(
         await _maybe_await(sess.commit())
         return _ok_response(request_id, record, status_code=201)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)
 
 
@@ -660,6 +703,7 @@ async def list_transactions_endpoint(
     request: Request,
     caller: CallerDep,
     session: SessionDep,
+    ledger_service: LedgerDep,
     status: TransactionStatus | None = None,
     outcome: str | None = None,
     merchant_id: str | None = None,
@@ -668,7 +712,7 @@ async def list_transactions_endpoint(
     cursor: str | None = None,
     limit: int = Query(default=50, ge=1, le=100),
 ) -> JSONResponse:
-    """List transactions owned by the user (or all for auditor/SERVICE) with filters."""
+    """List transactions owned by the user (or all for auditor/SERVICE) with DB pagination."""
     request_id = _request_id(request)
     try:
         who = _require_caller(caller)
@@ -695,22 +739,60 @@ async def list_transactions_endpoint(
             stmt = stmt.where(TransactionModel.opened_at >= ensure_tz(from_ts))
         if to_ts is not None:
             stmt = stmt.where(TransactionModel.opened_at <= ensure_tz(to_ts))
-
-        rows = list((await _maybe_await(sess.execute(stmt))).scalars().all())
-        summaries_map = await _enrich_summaries(sess, rows)
-        ordered = [summaries_map[r.transaction_id] for r in rows]
-
         if merchant_id is not None:
-            ordered = [s for s in ordered if s.merchant_id == merchant_id]
+            merchant_match = exists(
+                select(LedgerEventModel.seq)
+                .outerjoin(
+                    LedgerPayloadModel,
+                    LedgerPayloadModel.payload_hash == LedgerEventModel.payload_hash,
+                )
+                .where(
+                    LedgerEventModel.transaction_id == TransactionModel.transaction_id,
+                    or_(
+                        LedgerEventModel.refs["merchant_id"].as_string() == merchant_id,
+                        and_(
+                            LedgerEventModel.event_type.in_(
+                                ("CHECKOUT_SNAPSHOT", "PAYMENT_CREATED", "TOKEN_ISSUED")
+                            ),
+                            LedgerPayloadModel.payload["merchant_id"].as_string() == merchant_id,
+                        ),
+                    ),
+                )
+            )
+            stmt = stmt.where(merchant_match)
 
         if cursor is not None:
-            idx = next((i for i, s in enumerate(ordered) if s.transaction_id == cursor), None)
-            if idx is None:
+            cursor_stmt = select(
+                TransactionModel.transaction_id,
+                TransactionModel.opened_at,
+            ).where(TransactionModel.transaction_id == cursor)
+            if not _is_privileged_reader(who):
+                cursor_stmt = cursor_stmt.where(TransactionModel.user_id == who.id)
+            cursor_row = (await _maybe_await(sess.execute(cursor_stmt))).first()
+            if cursor_row is None:
                 raise _EvidenceApiError("VALIDATION_ERROR", f"Unknown cursor '{cursor}'")
-            ordered = ordered[idx + 1 :]
+            cursor_opened = ensure_tz(cursor_row[1]) or cursor_row[1]
+            cursor_id = str(cursor_row[0])
+            stmt = stmt.where(
+                or_(
+                    TransactionModel.opened_at < cursor_opened,
+                    and_(
+                        TransactionModel.opened_at == cursor_opened,
+                        TransactionModel.transaction_id < cursor_id,
+                    ),
+                )
+            )
 
-        page = ordered[:limit]
-        next_cursor = page[-1].transaction_id if len(ordered) > limit and page else None
+        rows = list((await _maybe_await(sess.execute(stmt.limit(limit + 1)))).scalars().all())
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        summaries_map = await _enrich_summaries(
+            sess,
+            page_rows,
+            ledger_service=ledger_service,
+        )
+        page = [summaries_map[r.transaction_id] for r in page_rows]
+        next_cursor = page_rows[-1].transaction_id if has_more and page_rows else None
         return _ok_response(
             request_id, TransactionListResponse(items=page, next_cursor=next_cursor)
         )
@@ -724,6 +806,7 @@ async def get_transaction_endpoint(
     request: Request,
     caller: CallerDep,
     session: SessionDep,
+    ledger_service: LedgerDep,
 ) -> JSONResponse:
     """Return enriched summary for a single transaction."""
     request_id = _request_id(request)
@@ -734,7 +817,9 @@ async def get_transaction_endpoint(
         if row is None:
             raise TransactionNotFoundError(transaction_id)
         _enforce_txn_read_access(who, txn_row=row, chain_events=[])
-        summary = (await _enrich_summaries(sess, [row]))[row.transaction_id]
+        summary = (await _enrich_summaries(sess, [row], ledger_service=ledger_service))[
+            row.transaction_id
+        ]
         return _ok_response(request_id, summary)
     except Exception as exc:
         return _map_exception(request_id, exc)
@@ -790,6 +875,7 @@ async def internal_append_event_endpoint(
             status_code=201,
         )
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)
 
 
@@ -832,6 +918,7 @@ async def verify_global_ledger_endpoint(
         await _maybe_await(sess.commit())
         return _ok_response(request_id, result)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)
 
 
@@ -841,6 +928,7 @@ async def get_transaction_evidence_endpoint(
     request: Request,
     caller: CallerDep,
     session: SessionDep,
+    ledger_service: LedgerDep,
     event_type: str | None = None,
     from_seq: int | None = Query(default=None, ge=1),
     to_seq: int | None = Query(default=None, ge=1),
@@ -900,7 +988,11 @@ async def get_transaction_evidence_endpoint(
         ]
 
         summary = (
-            (await _enrich_summaries(sess, [txn_row]))[txn_row.transaction_id] if txn_row else None
+            (await _enrich_summaries(sess, [txn_row], ledger_service=ledger_service))[
+                txn_row.transaction_id
+            ]
+            if txn_row
+            else None
         )
         return _ok_response(
             request_id,
@@ -958,6 +1050,7 @@ async def verify_transaction_endpoint(
         await _maybe_await(sess.commit())
         return _ok_response(request_id, result)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)
 
 
@@ -994,6 +1087,7 @@ async def replay_transaction_endpoint(
         await _maybe_await(sess.commit())
         return _ok_response(request_id, result)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)
 
 
@@ -1026,6 +1120,7 @@ async def explain_transaction_endpoint(
         await _maybe_await(sess.commit())
         return _ok_response(request_id, explanation)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)
 
 
@@ -1059,24 +1154,61 @@ async def export_bundle_endpoint(
             )
         )
         verified_snapshots: list[BundleSnapshot] = []
+        verified_by_id: dict[str, BundleSnapshot] = {}
         for (sid,) in snap_id_res.all():
             snap_rec = await load_snapshot(sess, str(sid))
-            verified_snapshots.append(
-                BundleSnapshot(
-                    snapshot_id=snap_rec.snapshot_id,
-                    transaction_id=snap_rec.transaction_id,
-                    kind=snap_rec.kind,
-                    digest=snap_rec.digest,
-                    body=cast(dict[str, Any], _sanitize_value(snap_rec.body)),
-                    created_at=snap_rec.created_at,
-                )
+            b_snap = BundleSnapshot(
+                snapshot_id=snap_rec.snapshot_id,
+                transaction_id=snap_rec.transaction_id,
+                kind=snap_rec.kind,
+                digest=snap_rec.digest,
+                body=cast(dict[str, Any], _sanitize_value(snap_rec.body)),
+                created_at=snap_rec.created_at,
             )
+            verified_snapshots.append(b_snap)
+            verified_by_id[b_snap.snapshot_id] = b_snap
+
+        # Fail closed if any ledger event references a missing or inconsistent snapshot.
+        for ev in chain_evs:
+            if ev.event_type == "DECISION_MADE":
+                ref_sid = ev.payload.get("inputs_snapshot_id")
+                ref_hash = ev.payload.get("inputs_hash")
+                if not isinstance(ref_sid, str) or ref_sid not in verified_by_id:
+                    raise SnapshotNotFoundError(str(ref_sid or "missing_inputs_snapshot_id"))
+                if (
+                    isinstance(ref_hash, str)
+                    and ref_hash
+                    and verified_by_id[ref_sid].digest != ref_hash
+                ):
+                    raise SnapshotIntegrityError(
+                        snapshot_id=ref_sid,
+                        expected=ref_hash,
+                        actual=verified_by_id[ref_sid].digest,
+                    )
+            elif ev.event_type in {"CHECKOUT_SNAPSHOT", "VERIFICATION_COMPLETED"}:
+                ref_sid = ev.payload.get("snapshot_id")
+                if isinstance(ref_sid, str) and ref_sid and ref_sid not in verified_by_id:
+                    raise SnapshotNotFoundError(ref_sid)
 
         explanation = await explain(sess, transaction_id, emit_event=False)
         verification = await svc.verify(sess, transaction_id=transaction_id)
         summary = (
-            (await _enrich_summaries(sess, [txn_row]))[txn_row.transaction_id] if txn_row else None
+            (
+                await _enrich_summaries(
+                    sess,
+                    [txn_row],
+                    precomputed_chain_status={transaction_id: verification.status},
+                )
+            )[txn_row.transaction_id]
+            if txn_row
+            else None
         )
+
+        bundle_public_keys = svc.export_bundle_public_keys_b64()
+        env_component_keys = load_component_public_keys_from_env()
+        for component, key_map in env_component_keys.items():
+            if component not in bundle_public_keys and key_map:
+                bundle_public_keys[component] = export_public_key_map_b64(key_map)
 
         bundle = EvidenceBundleResponse(
             bundle_version="1.0",
@@ -1085,8 +1217,9 @@ async def export_bundle_endpoint(
             snapshots=verified_snapshots,
             explanation=explanation,
             verification=verification,
-            public_keys={"ledger": svc.export_public_keys_b64()},
+            public_keys=bundle_public_keys,
         )
         return _ok_response(request_id, bundle)
     except Exception as exc:
+        await _safe_rollback(session)
         return _map_exception(request_id, exc)

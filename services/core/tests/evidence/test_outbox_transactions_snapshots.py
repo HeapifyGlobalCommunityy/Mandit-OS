@@ -583,7 +583,11 @@ def test_transaction_lifecycle_chain_and_idempotency() -> None:
             "agent_id": agent.agent_id,
             "user_id": "usr_01TXN0000000000000000001",
         }
-        assert full_chain[2].payload == {"status": "PAID", "final_outcome": "ALLOW"}
+        assert full_chain[2].payload == {
+            "status": "PAID",
+            "final_outcome": "ALLOW",
+            "event_hashes": [full_chain[0].event_hash, full_chain[1].event_hash],
+        }
 
         # Filtering and pagination in chain()
         only_decision = _run(chain(session, txn.transaction_id, event_type="DECISION_MADE"))
