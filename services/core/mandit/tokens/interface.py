@@ -31,9 +31,11 @@ class IdentityProvider(Protocol):
 class MandateSpendProvider(Protocol):
     """Protocol for verifying mandate usability and reservations per Team 1."""
 
-    async def assert_usable(self, mandate_id: str) -> Any: ...
+    async def assert_usable(self, mandate_id: str, *, session: Any = None) -> Any: ...
 
-    async def get_reservation(self, reservation_id: str) -> Any: ...
+    async def get_reservation(self, reservation_id: str, *, session: Any = None) -> Any:
+        """Read through ``session`` when given: the reservation may not be committed yet."""
+        ...
 
 
 class GroundingProvider(Protocol):

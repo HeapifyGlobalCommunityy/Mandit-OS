@@ -1,6 +1,7 @@
 """Mount router and override both dependencies with verified auth and configured storage."""
 
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
@@ -8,22 +9,37 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from ulid import ULID
 
 from .matching import ProposedAction
 from .schemas import MandateError, MatchRequest, Revocation
 from .service import Caller, MandateRegistry, service_caller, user
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1/mandates", tags=["mandates"])
 STATUS = {
     "MANDATE_MALFORMED": 400,
     "UNAUTHENTICATED": 401,
     "FORBIDDEN": 403,
+    "AGENT_NOT_BOUND_TO_MANDATE": 403,
     "NOT_FOUND": 404,
     "CONFLICT": 409,
+    "MANDATE_EXPIRED": 410,
+    "MANDATE_REVOKED": 410,
+    "MANDATE_SUPERSEDED": 410,
     "MANDATE_SIGNATURE_INVALID": 422,
+    "MANDATE_NOT_YET_VALID": 422,
+    "MANDATE_EXHAUSTED": 422,
+    "MANDATE_REJECTED": 422,
     "AGENT_REVOKED": 422,
     "MERCHANT_NOT_IN_REGISTRY": 422,
+    "CURRENCY_MISMATCH": 422,
+    "OVER_TXN_CAP": 422,
+    "OVER_TOTAL_CAP": 422,
+    "TXN_COUNT_EXCEEDED": 422,
+    "INTERNAL_ERROR": 500,
     "DEPENDENCY_UNAVAILABLE": 503,
 }
 
@@ -80,8 +96,13 @@ async def respond(
         return JSONResponse(await action(caller, registry), status_code=status, headers=headers)
     except MandateError as exc:
         code = exc.code
-    except Exception:
+    except (SQLAlchemyError, OSError):
         code = "DEPENDENCY_UNAVAILABLE"
+    except Exception:
+        logger.exception("mandates request failed", extra={"request_id": request_id})
+        code = "INTERNAL_ERROR"
+    if code not in STATUS:
+        code = "INTERNAL_ERROR"
     return JSONResponse(
         {
             "error": {

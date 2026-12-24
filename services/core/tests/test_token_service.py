@@ -24,6 +24,7 @@ Tests:
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -143,12 +144,12 @@ class MockMandateProvider:
         self.usable = usable
         self.reservation = reservation if reservation is not None else MockReservation()
 
-    async def assert_usable(self, mandate_id: str) -> Any:
+    async def assert_usable(self, mandate_id: str, *, session: Any = None) -> Any:
         if not self.usable:
             return None
         return {"mandate_id": mandate_id, "status": "ACTIVE"}
 
-    async def get_reservation(self, reservation_id: str) -> Any:
+    async def get_reservation(self, reservation_id: str, *, session: Any = None) -> Any:
         return self.reservation
 
 
@@ -267,6 +268,18 @@ def test_token_issuance_success(test_setup, db_session):
         assert persisted.status == "ISSUED"
 
     asyncio.run(_run())
+
+
+def test_token_issuance_reads_reservation_through_caller_session(test_setup, db_session):
+    """The reservation is uncommitted at issue time, so only the caller's session can see it."""
+    provider: MockMandateProvider = test_setup["mandate_provider"]
+    provider.get_reservation = AsyncMock(  # type: ignore[method-assign]
+        return_value=provider.reservation
+    )
+
+    asyncio.run(test_setup["service"].issue("dec_test_001", "res_01", session=db_session))
+
+    provider.get_reservation.assert_awaited_once_with("res_01", session=db_session)
 
 
 def test_token_issuance_disallowed_outcomes(test_setup, db_session):
