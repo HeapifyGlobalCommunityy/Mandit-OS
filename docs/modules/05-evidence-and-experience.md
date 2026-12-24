@@ -335,12 +335,16 @@ Returns `application/json` containing:
 - the chain verification result
 - the Mandit public keys needed for offline verification (`ledger`, plus optional `policy`, `token`, and `kya` keys when configured via `MANDIT_POLICY_PUBLIC_KEYS`/`MANDIT_POLICY_PUBLIC_KEY`, `MANDIT_TOKEN_PUBLIC_KEYS`/`MANDIT_TOKEN_PUBLIC_KEY`, and `MANDIT_KYA_PUBLIC_KEYS`/`MANDIT_KYA_PUBLIC_KEY`; private keys are never exported)
 
-Verify an exported bundle offline without network or database access:
+Verify an exported bundle offline without network or database access using an externally supplied trusted keys file (`--trusted-keys`, never trusting keys solely because they are embedded in the bundle):
 
 ```bash
-python tools/verify_bundle.py bundle.json
-python tools/verify_bundle.py --json bundle.json
+python tools/verify_bundle.py --trusted-keys trusted_keys.json bundle.json
+python tools/verify_bundle.py --trusted-keys trusted_keys.json --json bundle.json
+# Historical pre-commitment bundles only:
+python tools/verify_bundle.py --trusted-keys trusted_keys.json --allow-legacy-uncommitted bundle.json
 ```
+
+**Signed evidence vs. unsigned metadata:** `verify_bundle.py` establishes cryptographic validity strictly from signed ledger `events` (JCS SHA-256 hashes, Ed25519 signatures verified against `--trusted-keys`, `prev_hash` linkage, and `TRANSACTION_CLOSED` `event_hashes` ordered membership commitment) plus referenced `snapshots`. Unsigned derived fields (`transaction`, `explanation`, server `verification`) cannot pass or fail cryptographic verification; discrepancies are emitted as informational `metadata_warnings`.
 
 ### 6.8 `POST /internal/v1/evidence/events`
 

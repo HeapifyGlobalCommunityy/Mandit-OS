@@ -82,15 +82,16 @@ Design note for Team 5 (Evidence and Experience — Backend). Full specification
 
 - `models.py` — SQLAlchemy 2.0 ORM mappings for migration `0005` + re-exported `EventOutboxModel`.
 - `schemas.py` — Pydantic v2 DTOs (`LedgerEventEnvelope`, `ChainVerification`, `ChainFailure`, `TransactionRecord`, `SnapshotRecord`, `ReplayResult`, `Explanation`).
+- `keys.py` — Centralized Ed25519 key parsing, environment loading, and base64url export across ledger signing, bundle public-key export, and `SERVICE` caller key verification.
 - `interface.py` — Published `EvidenceService` `Protocol` matching `LedgerService` signatures.
-- `service.py` — Key bootstrap, hash-chain append/verify, transaction lifecycle, `chain()` queries, immutable snapshots, and `LedgerService` facade (with optional component public keys for bundle export).
+- `service.py` — Key bootstrap, hash-chain append/verify (including `TRANSACTION_CLOSED` ordered `event_hashes` commitment), fail-closed incremental prefix cache (`verify_prefix_cached()`), transaction lifecycle, `chain()` queries, immutable snapshots, and `LedgerService` facade (with optional component public keys for bundle export).
 - `outbox.py` — Transactional `OutboxDrainer`, `drain_batch()`, and `drain_once()` relay worker (`FOR UPDATE SKIP LOCKED` + poison isolation).
 - `replay.py` — Deterministic policy decision replay (`replay()`, `ReplayModel` persistence, `REPLAY_PERFORMED` / `REPLAY_DIVERGED` emission).
 - `explain.py` & `templates/explain-1.0.0.yaml` — Template-based redacted explanation generator (`explain()`, `EXPLANATION_GENERATED` emission).
-- `api.py` — FastAPI router for `/v1/transactions*`, `/v1/evidence/*`, `/v1/ledger/verify`, and `/internal/v1/evidence/events`.
-- `runtime.py` — Runtime dependency wiring (`EvidenceRuntime`, fail-closed `SERVICE`/`AGENT` auth + pluggable `USER` session verifier hook, `DATABASE_URL` session lifecycle, and guarded `OutboxDrainer` background worker startup/shutdown).
+- `api.py` — FastAPI router for `/v1/transactions*`, `/v1/evidence/*`, `/v1/ledger/verify`, and `/internal/v1/evidence/events` (enforcing snapshot references during bundle export and cached incremental prefix checks in summaries).
+- `runtime.py` — Runtime dependency wiring (`EvidenceRuntime`, fail-closed issuer-to-`key_id` bound `SERVICE` auth, optional `AGENT`/`USER` verifiers, `DATABASE_URL` session lifecycle, and guarded `OutboxDrainer` background worker startup/shutdown).
 
-> **Note:** `tools/verify_bundle.py` provides standalone offline cryptographic and structural verification of exported JSON bundles (`python tools/verify_bundle.py [--json] <bundle.json>`).
+> **Note:** `tools/verify_bundle.py` provides standalone offline cryptographic and structural verification of exported JSON bundles using an explicit external trust anchor (`python tools/verify_bundle.py --trusted-keys trusted_keys.json [--allow-legacy-uncommitted] [--json] <bundle.json>`). Unsigned derived blocks (`transaction`, `explanation`, server `verification`) are checked strictly as informational `metadata_warnings` and never alter cryptographic verification conclusions.
 
 ### 5-PR Delivery Plan (Complete)
 
