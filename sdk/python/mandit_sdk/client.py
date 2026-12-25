@@ -257,7 +257,7 @@ class ManditClient:
         if (
             not isinstance(access_token, str)
             or not access_token
-            or not isinstance(expires_in, int)
+            or type(expires_in) is not int
             or expires_in <= 0
             or not isinstance(scope_str, str)
         ):
@@ -377,9 +377,7 @@ class ManditClient:
         while True:
             cred = await self._ensure_credential(force_refresh=refreshed_on_401)
             base_headers = dict(headers or {})
-            if json_body is not None and not any(
-                k.lower() == "content-type" for k in base_headers
-            ):
+            if json_body is not None and not any(k.lower() == "content-type" for k in base_headers):
                 base_headers["Content-Type"] = "application/json"
             if idem_key is not None and not any(
                 k.lower() == "idempotency-key" for k in base_headers
@@ -387,9 +385,7 @@ class ManditClient:
                 base_headers["Idempotency-Key"] = idem_key
             base_headers.setdefault("X-Request-ID", f"req_{ULID()}")
             # Overwrite any caller-supplied Authorization cleanly.
-            base_headers = {
-                k: v for k, v in base_headers.items() if k.lower() != "authorization"
-            }
+            base_headers = {k: v for k, v in base_headers.items() if k.lower() != "authorization"}
             base_headers["Authorization"] = f"KYA {cred.access_token}"
 
             built = self._http.build_request(
