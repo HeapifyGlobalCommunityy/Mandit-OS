@@ -161,7 +161,7 @@ class Ed25519Signer:
             raise ValidationError(
                 "VALIDATION_ERROR", "Authorization header is required before signing"
             )
-        # Drop any pre-existing content-digest/signature headers case-insensitively before re-signing.
+        # Strip any stale digest/signature headers case-insensitively before re-signing.
         out_headers = {
             k: v
             for k, v in out_headers.items()
