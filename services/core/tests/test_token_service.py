@@ -31,6 +31,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from mandit.common.models import Base
+from mandit.mandates.interface import MandateError
 from mandit.tokens.models import PaymentTokenModel
 from mandit.tokens.schemas import (
     TokenErrorCode,
@@ -327,6 +328,37 @@ def test_token_issuance_inactive_agent(test_setup, db_session):
         assert exc_info.value.code == TokenErrorCode.AGENT_REVOKED
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("code", ["MANDATE_REVOKED", "MANDATE_EXPIRED", "NOT_FOUND"])
+def test_token_issuance_refuses_invalid_mandate(test_setup, db_session, code):
+    service = test_setup["service"]
+    provider = test_setup["mandate_provider"]
+    provider.assert_usable = AsyncMock(side_effect=MandateError(code))
+    provider.get_reservation = AsyncMock()
+    service._emit_event = AsyncMock()
+
+    with pytest.raises(TokenIssueError) as exc_info:
+        asyncio.run(service.issue("dec_test_001", "res_01", session=db_session))
+    assert exc_info.value.code == TokenErrorCode.MANDATE_INVALID
+    assert exc_info.value.status_code == 400
+    service._emit_event.assert_awaited_once()
+    session, event, refs, payload = service._emit_event.await_args.args
+    assert session is db_session
+    assert event == "TOKEN_ISSUE_REFUSED"
+    assert payload == {"code": TokenErrorCode.MANDATE_INVALID, "mandate_id": refs["mandate_id"]}
+    provider.get_reservation.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [OSError("offline"), MandateError("DEPENDENCY_UNAVAILABLE")])
+def test_token_issuance_preserves_mandate_outages(test_setup, db_session, error):
+    service = test_setup["service"]
+    test_setup["mandate_provider"].assert_usable = AsyncMock(side_effect=error)
+    service._emit_event = AsyncMock()
+    with pytest.raises(type(error)) as exc_info:
+        asyncio.run(service.issue("dec_test_001", "res_01", session=db_session))
+    assert exc_info.value is error
+    service._emit_event.assert_not_awaited()
 
 
 def test_token_issuance_unusable_mandate(test_setup, db_session):
