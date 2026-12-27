@@ -1,5 +1,6 @@
 """Signed mandate v1. Do not coerce or default fields in the signed document."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
@@ -129,3 +130,33 @@ class MatchRequest(Strict):
             return datetime.fromisoformat(self.evaluated_at)
         except ValueError:
             raise MandateError("MANDATE_MALFORMED") from None
+
+
+SpendStatus = Literal["RESERVED", "COMMITTED", "RELEASED"]
+
+
+@dataclass(frozen=True)
+class SpendReservation:
+    reservation_id: str
+    mandate_id: str
+    proposal_id: str
+    amount_minor: int
+    currency: str
+    status: SpendStatus
+    created_at: datetime
+    spent_after_minor: int | None = None
+
+
+@dataclass(frozen=True)
+class UsableMandate:
+    mandate_id: str
+    version: int
+    user_id: str
+    agent_id: str
+    agent_key_thumbprint: str
+    constraints: Constraints
+    allowed_merchants: tuple[str, ...]
+    allowed_domains: tuple[str, ...]
+    not_before: datetime
+    expires_at: datetime
+    status: Literal["ACTIVE"]

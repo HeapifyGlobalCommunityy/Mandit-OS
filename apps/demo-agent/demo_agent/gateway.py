@@ -642,7 +642,7 @@ class ManditGateway:
     async def is_active(self, agent_id: str, key_id: str | None = None) -> bool:
         return agent_id == AGENT.agent_id
 
-    async def assert_usable(self, mandate_id: str) -> Any:
+    async def assert_usable(self, mandate_id: str, *, session: Any = None) -> Any:
         if self.revoked:
             return None
         return {"mandate_id": mandate_id, "status": "ACTIVE"}
@@ -653,7 +653,7 @@ class ManditGateway:
         self.ledger.append("MANDATE_REVOKED", {"by": "usr_demo_user"})
         await self.layer("mandate", "block", "Revoked by the user")
 
-    async def get_reservation(self, reservation_id: str) -> Any:
+    async def get_reservation(self, reservation_id: str, *, session: Any = None) -> Any:
         p = self.proposals[reservation_id]
         return _Reservation(p)
 
