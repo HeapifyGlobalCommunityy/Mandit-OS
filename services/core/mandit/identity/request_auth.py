@@ -17,6 +17,7 @@ from http_message_signatures import (
     InvalidSignature,
     algorithms,
 )
+from http_sf.compat import InnerList
 
 from .keys import jwk_thumbprint, public_key_from_jwk
 from .kya_jwt import verified_issuer_claims
@@ -65,13 +66,18 @@ class _Resolver(HTTPSignatureKeyResolver):
 class _Verifier(HTTPMessageVerifier):
     max_clock_skew = timedelta(seconds=60)
 
-    def validate_created_and_expires(self, sig_input, max_age=None):
+    def validate_created_and_expires(
+        self, sig_input: InnerList, max_age: timedelta | None = None
+    ) -> None:
         created = sig_input.params.get("created")
         if type(created) is not int:
             raise IdentityError("SIGNATURE_MISSING", "Missing signature creation time")
         if abs(int(time.time()) - created) > 60:
             raise IdentityError("TIMESTAMP_OUT_OF_WINDOW", "Signature outside validity window")
-        super().validate_created_and_expires(sig_input, max_age=max_age)
+        validate: Callable[[InnerList, timedelta | None], None] = (
+            super().validate_created_and_expires
+        )
+        validate(sig_input, max_age)
 
 
 class RequestAuthenticator:
