@@ -207,7 +207,7 @@ def test_sdk_end_to_end_with_request_authenticator_and_gateway(
     assert signer._private_key.private_bytes_raw().hex() not in caplog.text
 
 
-def test_auto_refresh_at_80_percent_and_retry_reuses_idempotency_with_fresh_nonce() -> None:
+def test_auto_refresh_at_80_percent_and_read_retry_with_fresh_nonce() -> None:
     signer = Ed25519Signer.generate(key_id="akey_refresh")
     now = [1000.0]
     issued_tokens = 0
@@ -268,12 +268,11 @@ def test_auto_refresh_at_80_percent_and_retry_reuses_idempotency_with_fresh_nonc
 
             # At 80s (80% threshold), client proactively refreshes before sending.
             now[0] = 1080.0
-            await client.tool("merchant.create_checkout", {"merchant_id": "mer_1"})
+            await client.tool("merchant.search", {"query": "laptop"}, idempotency_key="read_1")
             assert issued_tokens == 2
 
     asyncio.run(run())
 
-    # Requests 1 and 2 are the transient 503 + retry for the mutating checkout call.
     first_retry = seen_tool_requests[1]
     second_retry = seen_tool_requests[2]
     assert first_retry.headers["authorization"] == "KYA jwt_tok_2"
@@ -403,5 +402,92 @@ def test_transport_error_exhausts_retries_cleanly() -> None:
             with pytest.raises(TransportError) as exc_info:
                 await client.tool("merchant.search", {"query": json.dumps({"a": 1})})
             assert exc_info.value.code == "DEPENDENCY_UNAVAILABLE"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["https://other.example/x", "//other.example/x", "relative"])
+def test_invalid_path_rejected_before_login(path: str) -> None:
+    async def run() -> None:
+        async with ManditClient(
+            base_url="https://mandit.local",
+            agent_id="agt_test",
+            signer=Ed25519Signer.generate(key_id="akey_test"),
+        ) as client:
+            with pytest.raises(ValidationError):
+                await client.request("GET", path)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (None, TransportError),
+        (503, DependencyUnavailableError),
+        (401, AuthenticationError),
+        (403, AuthorizationError),
+        (404, NotFoundError),
+        (409, ConflictError),
+        (429, RateLimitError),
+    ],
+)
+def test_write_sent_once_and_errors_typed(status: int | None, expected: type[Exception]) -> None:
+    writes = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal writes
+        if request.url.path.endswith("/challenge"):
+            return httpx.Response(200, json={"challenge_id": "c", "nonce": "n"})
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 900})
+        writes += 1
+        assert request.headers["idempotency-key"]
+        if status is None:
+            raise httpx.ReadTimeout("lost reply", request=request)
+        return httpx.Response(status, text="gateway error")
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = ManditClient(
+                base_url="https://mandit.local",
+                agent_id="agt_test",
+                signer=Ed25519Signer.generate(key_id="akey_test"),
+                http_client=http,
+            )
+            with pytest.raises(expected):
+                await client.open_transaction("mandate_1")
+            assert writes == 1
+
+    asyncio.run(run())
+
+
+def test_concurrent_expiry_refreshes_once() -> None:
+    tokens = 0
+    barrier = asyncio.Barrier(10)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal tokens
+        if request.url.path.endswith("/challenge"):
+            return httpx.Response(200, json={"challenge_id": "c", "nonce": "n"})
+        if request.url.path.endswith("/token"):
+            tokens += 1
+            return httpx.Response(200, json={"access_token": f"tok{tokens}", "expires_in": 900})
+        if request.headers["authorization"] == "KYA tok1":
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+            return httpx.Response(401, json={"error": {"code": "KYA_TOKEN_EXPIRED"}})
+        assert request.headers["authorization"] == "KYA tok2"
+        return httpx.Response(200, json={})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = ManditClient(
+                base_url="https://mandit.local",
+                agent_id="agt_test",
+                signer=Ed25519Signer.generate(key_id="akey_test"),
+                http_client=http,
+            )
+            await asyncio.gather(*(client.tool("merchant.search") for _ in range(10)))
+            assert tokens == 2
 
     asyncio.run(run())

@@ -66,7 +66,11 @@ class _Credential:
 
 def _parse_error_response(response: httpx.Response) -> ManditError:
     request_id = response.headers.get("x-request-id")
-    code = "INTERNAL_ERROR" if response.status_code >= 500 else "VALIDATION_ERROR"
+    code = f"HTTP_{response.status_code}"
+    if response.status_code in (400, 422):
+        code = "VALIDATION_ERROR"
+    elif response.status_code >= 500:
+        code = "INTERNAL_ERROR"
     if response.status_code == 503:
         code = "DEPENDENCY_UNAVAILABLE"
     message = f"HTTP {response.status_code}"
@@ -290,10 +294,10 @@ class ManditClient:
         async with self._auth_lock:
             return await self._authenticate_locked()
 
-    async def _ensure_credential(self, *, force_refresh: bool = False) -> _Credential:
+    async def _ensure_credential(self) -> _Credential:
         async with self._auth_lock:
             cred = self._credential
-            if force_refresh or cred is None or self._clock() >= cred.refresh_at:
+            if cred is None or self._clock() >= cred.refresh_at:
                 await self._authenticate_locked()
             assert self._credential is not None
             return self._credential
@@ -319,7 +323,7 @@ class ManditClient:
         idempotency_key: str | None = None,
         mutating: bool | None = None,
     ) -> dict[str, Any]:
-        """Call a Gateway tool with signed headers, KYA auth, and retry idempotency."""
+        """Call a Gateway tool with signed headers and KYA authentication."""
         if not tool_name:
             raise ValidationError("VALIDATION_ERROR", "tool_name is required")
         is_mutating = (tool_name not in _READ_ONLY_TOOLS) if mutating is None else mutating
@@ -360,6 +364,8 @@ class ManditClient:
         idempotency_key: str | None = None,
     ) -> httpx.Response:
         """Send an RFC 9421 + KYA-signed HTTP request, refreshing and retrying safely."""
+        if not path.startswith("/") or path.startswith(("//", "/\\")):
+            raise ValidationError("VALIDATION_ERROR", "Expected a path starting with a single /")
         if json_body is not None and body is not None:
             raise ValidationError("VALIDATION_ERROR", "Specify either json_body or body, not both")
         upper_method = method.upper()
@@ -370,12 +376,13 @@ class ManditClient:
         )
         is_mutating = (upper_method in _MUTATING_METHODS) if mutating is None else mutating
         idem_key = idempotency_key or (f"idem_{ULID()}" if is_mutating else None)
-        target_url = path if path.startswith(("http://", "https://")) else f"{self._base_url}{path}"
+        target_url = f"{self._base_url}{path}"
+        retry_limit = 0 if is_mutating else self._max_retries
 
-        refreshed_on_401 = False
+        retried_expiry = False
         attempt = 0
         while True:
-            cred = await self._ensure_credential(force_refresh=refreshed_on_401)
+            cred = await self._ensure_credential()
             base_headers = dict(headers or {})
             if json_body is not None and not any(k.lower() == "content-type" for k in base_headers):
                 base_headers["Content-Type"] = "application/json"
@@ -407,9 +414,9 @@ class ManditClient:
                 built.headers[key] = value
 
             try:
-                response = await self._http.send(built)
+                response = await self._http.send(built, follow_redirects=False)
             except httpx.TransportError as exc:
-                if attempt < self._max_retries:
+                if attempt < retry_limit:
                     await self._sleep(0.1 * (2**attempt))
                     attempt += 1
                     continue
@@ -417,14 +424,17 @@ class ManditClient:
                     "DEPENDENCY_UNAVAILABLE", "HTTP request to Mandit failed"
                 ) from exc
 
-            if response.status_code == 401 and not refreshed_on_401:
+            if response.status_code == 401:
                 parsed = _parse_error_response(response)
                 if parsed.code == "KYA_TOKEN_EXPIRED":
-                    refreshed_on_401 = True
-                    continue
+                    if self._credential is cred:
+                        self._credential = None
+                    if not retried_expiry and not is_mutating:
+                        retried_expiry = True
+                        continue
                 raise parsed
 
-            if response.status_code in _TRANSIENT_STATUSES and attempt < self._max_retries:
+            if response.status_code in _TRANSIENT_STATUSES and attempt < retry_limit:
                 await self._sleep(0.1 * (2**attempt))
                 attempt += 1
                 continue
