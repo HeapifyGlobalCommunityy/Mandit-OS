@@ -425,7 +425,6 @@ class MandateRegistry:
     ) -> UsableMandate:
         if not mandate_id:
             raise MandateError("NOT_FOUND")
-        now = datetime.now(UTC)
         async with self._ro(session) as db:
             row = await db.scalar(
                 select(MandateRow)
@@ -437,7 +436,7 @@ class MandateRegistry:
             )
             if row is None:
                 raise MandateError("NOT_FOUND")
-            constraints = self._check_usable_row(row, now)
+            constraints = self._check_usable_row(row, datetime.now(UTC))
             if agent is not None:
                 agent_id = getattr(agent, "agent_id", None)
                 key_thumbprint = getattr(agent, "key_thumbprint", None)
@@ -486,7 +485,6 @@ class MandateRegistry:
             raise MandateError("MANDATE_MALFORMED")
         actor = caller if caller is not None else Caller("SERVICE", "svc_mandates")
         txn_id = transaction_id or f"txn_{ULID()}"
-        now = datetime.now(UTC)
         async with self._tx(session) as tx:
             mandate_row = await tx.scalar(
                 select(MandateRow)
@@ -498,6 +496,7 @@ class MandateRegistry:
             )
             if mandate_row is None:
                 raise MandateError("NOT_FOUND")
+            now = datetime.now(UTC)
             constraints = self._check_usable_row(mandate_row, now)
 
             existing = await tx.scalar(

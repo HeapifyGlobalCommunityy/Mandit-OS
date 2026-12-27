@@ -186,6 +186,28 @@ def test_assert_usable_checks_status_window_and_agent_binding() -> None:
         asyncio.run(registry.assert_usable(row.mandate_id))
 
 
+@pytest.mark.parametrize("reserve", [False, True], ids=["assert_usable", "reserve_spend"])
+def test_expiry_during_mandate_read(monkeypatch: pytest.MonkeyPatch, reserve: bool) -> None:
+    row = _mandate_row(not_before=NOW, expires_at=NOW + timedelta(seconds=1))
+    clock = MagicMock()
+    clock.now.return_value = NOW
+    monkeypatch.setattr("mandit.mandates.service.datetime", clock)
+
+    async def fetch_row(statement: Any) -> MandateRow:
+        clock.now.return_value = row.expires_at
+        return row
+
+    session = AsyncMock()
+    session.scalar.side_effect = fetch_row
+    registry = MandateRegistry(_mock_sessions(session), AsyncMock())
+    with pytest.raises(MandateError, match="MANDATE_EXPIRED"):
+        if reserve:
+            asyncio.run(registry.reserve_spend(row.mandate_id, "prp_1", 1_000, "INR"))
+        else:
+            asyncio.run(registry.assert_usable(row.mandate_id))
+    session.scalar.assert_awaited_once()
+
+
 def test_reserve_spend_validations_and_idempotency() -> None:
     row = _mandate_row()
     session = AsyncMock()
