@@ -1,4 +1,4 @@
-"""Signed mandate v1. Do not coerce or default fields in the signed document."""
+"""Signed mandates. Do not coerce or default fields in the signed document."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -71,8 +71,8 @@ class Signature(Strict):
 
 class Mandate(Strict):
     mandate_id: Annotated[str, Field(pattern=r"^man_[0-7][0-9A-HJKMNP-TV-Z]{25}$")]
-    version: Annotated[int, Field(ge=1, le=1)]
-    supersedes: None
+    version: Annotated[int, Field(ge=1, le=2**31 - 1)]
+    supersedes: str | None
     user_id: Annotated[str, Field(pattern=r"^usr_[A-Za-z0-9_-]{1,64}$")]
     agent_id: Annotated[str, Field(pattern=r"^agt_[A-Za-z0-9_-]{1,64}$")]
     agent_key_thumbprint: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]
@@ -82,6 +82,13 @@ class Mandate(Strict):
     expires_at: Timestamp
     nonce: Annotated[str, Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
     signature: Signature
+
+    @model_validator(mode="after")
+    def predecessor(self) -> "Mandate":
+        expected = None if self.version == 1 else f"{self.mandate_id}:{self.version - 1}"
+        if self.supersedes != expected:
+            raise ValueError("Expected the immediately preceding version of this mandate")
+        return self
 
     @field_validator("task_description")
     @classmethod

@@ -146,10 +146,17 @@ async def list_owned(
 
 
 @router.get("/{mandate_id}")
-async def get(request: Request, mandate_id: str, caller: Auth, registry: Registry) -> JSONResponse:
-    return await respond(
-        request, caller, registry, lambda who, service: service.get(who, mandate_id)
-    )
+async def get(
+    request: Request, mandate_id: str, caller: Auth, registry: Registry, version: str | None = None
+) -> JSONResponse:
+    async def action(who: Caller, service: MandateRegistry) -> dict[str, Any]:
+        if version is None:
+            return await service.get(who, mandate_id)
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", version) or int(version) > 2**31 - 1:
+            raise MandateError("MANDATE_MALFORMED")
+        return await service.get(who, mandate_id, version=int(version))
+
+    return await respond(request, caller, registry, action)
 
 
 @router.post("/{mandate_id}/revoke")
