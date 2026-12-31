@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from ulid import ULID
 
@@ -20,7 +22,18 @@ from .schemas import DESCRIPTIONS, input_schema
 from .service import Gateway, envelope
 from .wiring import build_gateway, current_profile
 
-router = APIRouter(tags=["gateway"])
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        if gateway := getattr(app.state, "mandit_gateway", None):
+            del app.state.mandit_gateway
+            await gateway.aclose()
+
+
+router = APIRouter(tags=["gateway"], lifespan=_lifespan)
 
 MAX_BODY_BYTES = 1_000_000
 MCP_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -31,8 +44,12 @@ INSTRUCTIONS = (
 )
 
 
-def get_gateway() -> Gateway:
-    return build_gateway(current_profile())
+async def get_gateway(request: Request) -> Gateway:
+    gateway: Gateway | None = getattr(request.app.state, "mandit_gateway", None)
+    if gateway is None:
+        gateway = build_gateway(current_profile())
+        request.app.state.mandit_gateway = gateway
+    return gateway
 
 
 def _request_id(request: Request) -> str:

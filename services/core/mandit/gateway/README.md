@@ -9,6 +9,7 @@ Design note. Spec: [docs/modules/02-safety-scanning.md](../../../../docs/modules
 | `service.py` | `Gateway`: the §5.1 pipeline, the eight tool handlers, untrusted wrapping (§5.4) |
 | `ports.py` | Protocols for what the gateway needs from Teams 1, 3, 4 and 5 |
 | `adapters.py` | HTTP merchant client, guarded page fetcher, Phase 1 stand-ins |
+| `mandate_adapter.py` | Signed mandate registry lookup using the verified agent and key |
 | `browser.py` | `BrowserPageFetcher`: headless Chromium behind the guarded fetcher (`MANDIT_BROWSER_FETCH=on`) |
 | `wiring.py` | `build_gateway(profile)`; refuses `cloud` |
 | `api.py` | `POST /mcp` (MCP, streamable HTTP, JSON responses) and `POST /v1/gateway/tools/{tool}` |
@@ -36,7 +37,7 @@ Decisions:
   redirect hop (at most 3), resolves through the safety
   egress guard and connects to the vetted address (no DNS rebinding); 5 MB and 10 s limits. Plain
   HTTP is refused in `cloud`. Attack domains from `fixtures/local.yaml` are fetchable in `test`
-  and `demo` only, so attack pages can reach the scanners.
+  and `demo` only with fixture mandates, so attack pages can reach the scanners.
 - `X-Mandit-Ablation` is forwarded to `SafetyService.inspect` in `test` and `demo`; elsewhere it is
   `403 ABLATION_NOT_PERMITTED`. Hidden text is never returned, with or without detectors.
 - `purchase.request_execution` sends `Idempotency-Key = sha256(proposal_id)`; the response holds
@@ -44,11 +45,25 @@ Decisions:
 - `/mcp` refuses requests that carry an `Origin` header (browsers; DNS-rebinding defence), has no
   SSE stream (`GET` is 405) and does not accept JSON-RPC batches.
 
+## Mandate authorization
+
+`MANDIT_MANDATE_STORE=postgres` (default) uses `DATABASE_URL` and the signed mandate registry.
+The gateway reads the current mandate on every REST and MCP tool call. It checks the verified
+agent and key, lifecycle and validity window, and uses the signed merchant and domain lists.
+Every fetch and redirect requires an exact host match; subdomains must be listed separately.
+`transaction.open` pins the owner and version. After amendment, an old transaction receives
+`MANDATE_SUPERSEDED` (REST 410); open a new transaction to use the new terms. An unavailable
+registry returns `DEPENDENCY_UNAVAILABLE` (REST 503), never an unsigned fallback. The application
+owns the database pool and closes it on shutdown. Direct callers of `build_gateway` must call
+`await gateway.aclose()` when finished.
+
+This is a per-request check, not a spend reservation. Payment execution must still reserve
+against the version approved by policy. The gateway does not issue or amend signed mandates.
+
 ## Phase 1 gaps
 
 | Gap | Stand-in (local, test, demo only) | Owner |
 |---|---|---|
-| Mandates (`assert_usable`) | `FixtureMandates` from `fixtures/local.yaml`; no signature check. The signed mandate registry exists (PR #17); an adapter to it is the next step. | Team 1 / Team 2 |
 | Transactions | In memory; the stand-in emits `TRANSACTION_OPENED` | Team 5 |
 | Checkout snapshots, proposals, verification | 503 `DEPENDENCY_UNAVAILABLE`; without a snapshot store, checkout stops before contacting the merchant. Checkout snapshots exist (PR #14) and can be wired; proposals and verification do not exist yet. | Team 3 |
 | Decisions, payments | 503 `DEPENDENCY_UNAVAILABLE`. Both services exist on `main`; not wired here yet. | Team 4 |
@@ -60,6 +75,7 @@ Decisions:
 ```bash
 cd services/core
 export MANDIT_PROFILE=demo
+export MANDIT_MANDATE_STORE=fixture
 python -m mandit.devserver
 ```
 
