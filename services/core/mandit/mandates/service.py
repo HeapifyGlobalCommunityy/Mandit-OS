@@ -109,6 +109,62 @@ class MandateRegistry:
                 {"code": code, "digest": fingerprint},
             )
 
+    @staticmethod
+    async def _lock_current_owned(
+        session: AsyncSession, mandate_id: str, user_id: str
+    ) -> MandateRow:
+        """Serialize amendments and revocation on v1 before taking a fresh latest-row snapshot."""
+        owned = select(MandateRow).where(
+            MandateRow.mandate_id == mandate_id, MandateRow.user_id == user_id
+        )
+        anchor = await session.scalar(owned.where(MandateRow.version == 1).with_for_update())
+        if anchor is None:
+            raise MandateError("NOT_FOUND")
+        current = await session.scalar(
+            owned.order_by(MandateRow.version.desc()).limit(1).with_for_update()
+        )
+        if current is None:
+            raise MandateError("NOT_FOUND")
+        return current
+
+    async def _supersede(self, session: AsyncSession, mandate: Mandate) -> None:
+        previous = await self._lock_current_owned(session, mandate.mandate_id, mandate.user_id)
+        if previous.version != mandate.version - 1 or previous.status == "SUPERSEDED":
+            raise MandateError("CONFLICT")
+        if previous.agent_id != mandate.agent_id:
+            raise MandateError("AGENT_NOT_BOUND_TO_MANDATE")
+        limits = mandate.constraints
+        if previous.constraints["currency"] != limits.currency:
+            raise MandateError("CURRENCY_MISMATCH")
+        reused = await session.scalar(
+            select(MandateRow.version)
+            .where(MandateRow.mandate_id == mandate.mandate_id, MandateRow.nonce == mandate.nonce)
+            .limit(1)
+        )
+        if reused is not None:
+            raise MandateError("CONFLICT")
+        spent, count, pending = (
+            await session.execute(
+                text(
+                    "SELECT COALESCE(sum(amount_minor), 0), count(*), "
+                    "count(*) FILTER (WHERE status = 'RESERVED') FROM mandate_spend "
+                    "WHERE mandate_id = :id AND status IN ('COMMITTED', 'RESERVED')"
+                ),
+                {"id": mandate.mandate_id},
+            )
+        ).one()
+        status = self.status(previous)
+        if status != "ACTIVE":
+            raise MandateError(f"MANDATE_{status}")
+        if pending:
+            raise MandateError("CONFLICT")
+        if spent >= limits.max_amount_total_minor:
+            raise MandateError("OVER_TOTAL_CAP")
+        if count >= limits.max_txn_count:
+            raise MandateError("TXN_COUNT_EXCEEDED")
+        previous.status = "SUPERSEDED"
+        await session.flush()
+
     async def create(self, caller: Caller, document: Any) -> dict[str, Any]:
         user(caller)
         fingerprint = None
@@ -149,6 +205,8 @@ class MandateRegistry:
                     domains.update(merchant.domains)
                 if set(mandate.constraints.allowed_domains) != domains:
                     raise MandateError("MERCHANT_NOT_IN_REGISTRY")
+                if mandate.version > 1:
+                    await self._supersede(session, mandate)
                 now = datetime.now(UTC)
                 mandate.validate_window(now)
                 values = mandate.model_dump()
@@ -167,6 +225,14 @@ class MandateRegistry:
                 )
                 if await session.scalar(statement) is None:
                     raise MandateError("CONFLICT")
+                if mandate.version > 1:
+                    await self.event(
+                        session,
+                        caller,
+                        "MANDATE_SUPERSEDED",
+                        {"mandate_id": mandate.mandate_id},
+                        {"old_version": mandate.version - 1, "new_version": mandate.version},
+                    )
                 raw_constraints = (
                     unsigned["constraints"]
                     if isinstance(unsigned.get("constraints"), Mapping)
@@ -186,7 +252,7 @@ class MandateRegistry:
                         "digest": fingerprint,
                         "constraints_digest": "sha256:" + digest(dict(raw_constraints)).hex(),
                         "expires_at": mandate.expires_at,
-                        "supersedes": None,
+                        "supersedes": mandate.supersedes,
                     },
                 )
         except MandateError as exc:
@@ -201,19 +267,32 @@ class MandateRegistry:
             "created_at": timestamp(now),
         }
 
-    async def get(self, caller: Caller, mandate_id: str) -> dict[str, Any]:
+    async def get(
+        self, caller: Caller, mandate_id: str, *, version: int | None = None
+    ) -> dict[str, Any]:
         async with self.sessions() as session:
-            row = await session.get(MandateRow, (mandate_id, 1))
+            query = select(MandateRow).where(MandateRow.mandate_id == mandate_id)
+            if version is not None:
+                query = query.where(MandateRow.version == version)
+            row = await session.scalar(query.order_by(MandateRow.version.desc()).limit(1))
             if row is None or not (
                 caller.kind == "SERVICE"
                 or (caller.kind == "USER" and caller.id == row.user_id)
                 or (
                     caller.kind == "AGENT"
+                    and version is None
                     and caller.id == row.agent_id
                     and caller.key_thumbprint == row.agent_key_thumbprint
                 )
             ):
                 raise MandateError("NOT_FOUND")
+            result = {col.name: getattr(row, col.name) for col in MandateRow.__table__.columns}
+            for field in ("not_before", "expires_at", "created_at", "revoked_at"):
+                if result[field] is not None:
+                    result[field] = timestamp(result[field])
+            result["status"] = self.status(row)
+            if version is not None:
+                return result
             totals = (
                 await session.execute(
                     text(
@@ -223,14 +302,9 @@ class MandateRegistry:
                     {"id": mandate_id},
                 )
             ).one()
-            result = {col.name: getattr(row, col.name) for col in MandateRow.__table__.columns}
-            for field in ("not_before", "expires_at", "created_at", "revoked_at"):
-                if result[field] is not None:
-                    result[field] = timestamp(result[field])
             if caller.kind == "AGENT":
                 result["signature"] = {k: v for k, v in row.signature.items() if k != "value"}
             result.update(
-                status=self.status(row),
                 spent_minor=int(totals[0]),
                 txn_count=totals[1],
                 remaining_minor=row.constraints["max_amount_total_minor"] - int(totals[0]),
@@ -254,7 +328,8 @@ class MandateRegistry:
                 await session.scalars(
                     select(MandateRow)
                     .where(MandateRow.user_id == caller.id, MandateRow.mandate_id > after)
-                    .order_by(MandateRow.mandate_id)
+                    .distinct(MandateRow.mandate_id)
+                    .order_by(MandateRow.mandate_id, MandateRow.version.desc())
                     .limit(limit + 1)
                 )
             ).all()
@@ -297,17 +372,7 @@ class MandateRegistry:
     async def revoke(self, caller: Caller, mandate_id: str, reason: str) -> dict[str, Any]:
         user(caller)
         async with self.sessions.begin() as session:
-            row = await session.scalar(
-                select(MandateRow)
-                .where(
-                    MandateRow.mandate_id == mandate_id,
-                    MandateRow.version == 1,
-                    MandateRow.user_id == caller.id,
-                )
-                .with_for_update()
-            )
-            if row is None:
-                raise MandateError("NOT_FOUND")
+            row = await self._lock_current_owned(session, mandate_id, caller.id)
             if self.status(row) == "ACTIVE":
                 row.status, row.revoked_at = "REVOKED", datetime.now(UTC)
                 await self.event(
@@ -475,6 +540,7 @@ class MandateRegistry:
         amount_minor: int,
         currency: str,
         *,
+        mandate_version: int = 1,
         session: AsyncSession | None = None,
         transaction_id: str | None = None,
         caller: Caller | None = None,
@@ -496,6 +562,8 @@ class MandateRegistry:
             )
             if mandate_row is None:
                 raise MandateError("NOT_FOUND")
+            if mandate_row.version != mandate_version:
+                raise MandateError("MANDATE_SUPERSEDED")
             now = datetime.now(UTC)
             constraints = self._check_usable_row(mandate_row, now)
 

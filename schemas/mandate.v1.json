@@ -181,14 +181,21 @@
       "type": "string"
     },
     "version": {
-      "maximum": 1,
+      "maximum": 2147483647,
       "minimum": 1,
       "title": "Version",
       "type": "integer"
     },
     "supersedes": {
-      "title": "Supersedes",
-      "type": "null"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Supersedes"
     },
     "user_id": {
       "pattern": "^usr_[A-Za-z0-9_-]{1,64}$",
