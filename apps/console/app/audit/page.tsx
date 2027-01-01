@@ -12,9 +12,9 @@ export default function AuditPage() {
       <h1>Audit</h1>
       <p className="lead">Transaction timelines, explanations, chain verification and replay.</p>
       <div className="notice">
-        <strong>Not available yet.</strong> The audit views read the evidence ledger (Team 5: hash chain, verification,
-        replay, explanations; modules/05 sections 6 to 8), which is not built. This page will not show unverified data
-        as if it were evidence.
+        <strong>Not available yet.</strong> The evidence API exists (Team 5: hash chain, verification, replay,
+        explanations; modules/05 sections 6 to 8), but these views are not connected to it. This page will not show
+        unverified data as if it were evidence.
       </div>
       <div className="panel">
         <h2 style={{ marginTop: 0 }}>Planned views (modules/05 section 8)</h2>

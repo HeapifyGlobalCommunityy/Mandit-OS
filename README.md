@@ -128,7 +128,7 @@ Each module specification has an "Implementation status" section listing every r
 | 4: Policy and payments | Policy (16 hard gates, step-up rules, Trust Score bands), signed decisions, RETRIEVE_MORE loop, confirmation backend, payment tokens, payment orchestrator, mock PSP, idempotency | Confirmation screen built but not reachable until confirmations are wired into the API (R6); reacting to agent and mandate revocation (R11); the spend reservation it calls is not implemented by Mandates |
 | 5: Evidence | Event outbox emitter in `common.events`, used by safety, grounding and payments | Everything else: ledger, hash chain, snapshots, verification, replay, explanations, audit dashboard, bundles |
 | 6: Red team | Corpus schema; 27 attack and 18 legitimate cases; scripted harness against the real gateway with Wilson-interval metrics and ablations; `redteam-scripted` CI job; first evaluation log entry | Agent mode; coverage (T3, T6, T7, T9 to T13 have no cases); 11 of 27 attack cases are inconclusive until decisions are wired; DEMO-1 to DEMO-8 scripts |
-| Console (`apps/console`) | Next.js app: seeded-user login (HttpOnly session cookie), browser signing key, mandate form with review and signing, mandate list, detail and revoke, confirmation screen; `console` CI job | Passkey or OIDC login; confirmations need API wiring; audit views need the evidence ledger |
+| Console (`apps/console`) | Next.js app: seeded-user login (HttpOnly session cookie), browser signing key, mandate form with review and signing, mandate list, detail and revoke, confirmation screen; `console` CI job | Passkey or OIDC login; confirmations need API wiring; audit views are not connected to the evidence API |
 
 **Biggest gap: end-to-end wiring.** Most modules work and are tested on their own, but no request yet goes agent → gateway → grounding → policy → token → PSP → ledger through the real modules on `main`. Gateway wiring (`gateway/wiring.py`) still uses fixture mandates and has no checkout, proposal, decision or payment adapters.
 
@@ -140,7 +140,7 @@ Each module specification has an "Implementation status" section listing every r
 3. Wire the gateway to checkouts, proposals, decisions and payments.
 4. Evidence ledger: hash chain, verification and explanations (R2, R7, R9) at minimum.
 5. Red team: corpus cases for T7, T9, T10 and T13 (the code exists); point the harness at real decisions once step 3 lands.
-6. Console: wire confirmations into `mandit.app` so the confirmation screen runs end to end; audit views once the ledger exists.
+6. Console: wire confirmations into `mandit.app` so the confirmation screen runs end to end; audit views over the evidence API.
 
 ## Open Questions
 
