@@ -181,6 +181,25 @@ def test_confirmations_use_sessions_and_report_missing_wiring(client):
     assert r.status_code == 503
 
 
+def test_evidence_routes_use_sessions_and_ignore_spoofed_headers(client):
+    spoofed = {"X-User-ID": "usr_demo_user", "X-Auditor": "true"}
+    assert client.get("/v1/transactions", headers=spoofed).status_code == 401
+    forged = {"Authorization": "Bearer not.a.session"}
+    assert client.get("/v1/transactions", headers=forged).status_code == 401
+    headers = _login(client)
+    # Authenticated, but no database or ledger key is configured.
+    assert client.get("/v1/transactions", headers=headers).status_code == 503
+    # Console users are never auditors.
+    assert client.get("/v1/ledger/verify", headers=headers).status_code == 403
+
+
+def test_app_mounts_checkout_and_evidence_routes(client):
+    paths = client.get("/openapi.json").json()["paths"]
+    assert {"/v1/checkouts/snapshots/{checkout_id}", "/v1/evidence/{transaction_id}/bundle"} <= set(
+        paths
+    )
+
+
 def test_without_users_file_every_user_route_is_401(monkeypatch, tmp_path):
     monkeypatch.setenv("MANDIT_CONSOLE_USERS", str(tmp_path / "missing.yaml"))
     client = TestClient(create_app("local"))

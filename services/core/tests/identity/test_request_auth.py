@@ -30,9 +30,14 @@ def test_durable_denials_never_accumulate_and_write_errors_propagate():
         transaction_id=None,
         event_type="AGENT_AUTH_FAILED",
         producer="identity",
-        actor={},
+        actor={"type": "SERVICE", "id": "mandit-gateway"},
         refs={},
-        payload={"code": "UNAUTHENTICATED"},
+        payload={
+            "code": "UNAUTHENTICATED",
+            "key_id": None,
+            "route": "/v1/gateway/tools/web.fetch",
+            "source_ip_hash": None,
+        },
     )
     asyncio.run(sink.emit(session, **fields))
     session.flush.assert_awaited_once()

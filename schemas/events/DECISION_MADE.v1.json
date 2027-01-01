@@ -1,0 +1,94 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "ALLOW",
+        "STEP_UP",
+        "RETRIEVE_MORE",
+        "BLOCK"
+      ]
+    },
+    "stage": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rules_fired": {
+      "type": "array",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "effect": {
+            "type": "string",
+            "minLength": 1
+          },
+          "detail": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "rule_id",
+          "code",
+          "effect"
+        ],
+        "title": "RuleHit",
+        "type": "object"
+      }
+    },
+    "trust_score": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "trust_model_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inputs_hash": {
+      "type": "string",
+      "pattern": "^sha256:\\S+$"
+    },
+    "inputs_snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "attempt",
+    "outcome",
+    "stage",
+    "rules_fired",
+    "trust_score",
+    "policy_version",
+    "trust_model_version",
+    "inputs_hash",
+    "inputs_snapshot_id"
+  ],
+  "title": "DECISION_MADE",
+  "type": "object"
+}

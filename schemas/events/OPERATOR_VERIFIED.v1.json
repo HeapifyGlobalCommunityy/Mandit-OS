@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "verified_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "method": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "verified_by",
+    "method"
+  ],
+  "title": "OPERATOR_VERIFIED",
+  "type": "object"
+}

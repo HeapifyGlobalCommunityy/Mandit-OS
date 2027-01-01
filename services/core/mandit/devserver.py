@@ -10,11 +10,19 @@ from __future__ import annotations
 
 import uvicorn
 from dotenv import find_dotenv, load_dotenv
+from fastapi import FastAPI
 
 from mandit.app import create_app
+from mandit.evidence.runtime import EvidenceRuntime
 
-app = create_app()
+
+def create_devserver_app(runtime: EvidenceRuntime | None = None) -> FastAPI:
+    """Create the local API, optionally with an explicit Evidence runtime."""
+    return create_app(runtime=runtime)
+
+
+app = create_devserver_app()
 
 if __name__ == "__main__":
     load_dotenv(find_dotenv(usecwd=True))
-    uvicorn.run(create_app(), host="127.0.0.1", port=8000)
+    uvicorn.run(create_devserver_app(), host="127.0.0.1", port=8000)

@@ -221,10 +221,7 @@ def test_sql_http_lifecycle(mandate):
         runner.run(scenario())
 
 
-async def exercise(conn, document, key, jwk):
-    sessions = async_sessionmaker(
-        conn, join_transaction_mode="create_savepoint", expire_on_commit=False
-    )
+async def seed_registry(conn, sessions, document, jwk):
     await conn.execute(
         text(
             "INSERT INTO operators (operator_id,legal_name,domain,contact_email,status) "
@@ -264,7 +261,16 @@ async def exercise(conn, document, key, jwk):
         datetime.now(UTC),
     )
     directory.get_merchant.return_value = merchant
-    registry = MandateRegistry(sessions, directory)
+    return MandateRegistry(sessions, directory)
+
+
+async def exercise(conn, document, key, jwk):
+    sessions = async_sessionmaker(
+        conn, join_transaction_mode="create_savepoint", expire_on_commit=False
+    )
+    registry = await seed_registry(conn, sessions, document, jwk)
+    directory = registry.merchants
+    merchant = directory.get_merchant.return_value
     caller = OWNER
     app = FastAPI()
     app.include_router(api.router)

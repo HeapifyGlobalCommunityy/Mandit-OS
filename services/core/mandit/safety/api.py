@@ -31,7 +31,15 @@ from .service import (
     build_site_scanner,
     current_profile,
 )
-from .site_scan import DomainReputationStore, InvalidScanTarget, SiteScanner
+from .site_scan import (
+    CheckoutTotals,
+    DomainReputationStore,
+    InvalidScanTarget,
+    ListedPrice,
+    PricingError,
+    PricingObservation,
+    SiteScanner,
+)
 from .site_scan.config import SIGNAL_CODES
 from .site_scan.domains import parse_target
 from .site_scan.scanner import Profile
@@ -42,12 +50,40 @@ content_router = APIRouter(prefix="/v1/content", tags=["safety"])
 MAX_HTML_CHARS = 5_000_000
 
 
+MAX_MINOR = 10**15  # far above any real price; keeps the integer comparison bounded
+
+
+class PricingRequest(BaseModel):
+    """DRIP_PRICING input: the page price and the merchant-signed checkout of one purchase."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    listed_price_minor: Annotated[int, Field(gt=0, le=MAX_MINOR)]
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    price_includes_tax: bool
+    requested_extras_minor: Annotated[int, Field(ge=0, le=MAX_MINOR)] = 0
+    # The verified checkout snapshot payload (grounding CheckoutSnapshot.payload).
+    checkout: dict[str, Any]
+
+    def observation(self) -> PricingObservation:
+        return PricingObservation(
+            listed=ListedPrice(
+                amount_minor=self.listed_price_minor,
+                currency=self.currency,
+                includes_tax=self.price_includes_tax,
+                requested_extras_minor=self.requested_extras_minor,
+            ),
+            checkout=CheckoutTotals.from_payload(self.checkout),
+        )
+
+
 class SiteScanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: Annotated[str, Field(min_length=1, max_length=2048)]
     html: Annotated[str | None, Field(max_length=MAX_HTML_CHARS)] = None
     transaction_id: Annotated[str | None, Field(pattern=r"^txn_[0-9A-Z]{26}$")] = None
+    pricing: PricingRequest | None = None
 
 
 def get_profile() -> Profile:
@@ -174,7 +210,11 @@ async def site_scan(
             return _error(400, "VALIDATION_ERROR", str(exc), x_request_id)
 
     try:
-        result = await scanner.scan(req.url, req.html, disabled=disabled)
+        pricing = req.pricing.observation() if req.pricing else None
+    except PricingError as exc:
+        return _error(400, "VALIDATION_ERROR", f"pricing: {exc}", x_request_id)
+    try:
+        result = await scanner.scan(req.url, req.html, disabled=disabled, pricing=pricing)
     except InvalidScanTarget as exc:
         return _error(400, "VALIDATION_ERROR", f"URL cannot be scanned: {exc}", x_request_id)
     return JSONResponse(status_code=200, content=result.to_dict())

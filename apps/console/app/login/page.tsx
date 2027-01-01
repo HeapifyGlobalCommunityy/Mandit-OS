@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { type FormEvent, Suspense, useState } from "react";
 
 import { ApiError, call } from "@/lib/api";
+import { safeNext } from "@/lib/redirect";
 
 function LoginForm() {
   const router = useRouter();
@@ -21,7 +22,7 @@ function LoginForm() {
         method: "POST",
         body: { username: form.get("username"), password: form.get("password") },
       });
-      router.replace(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
+      router.replace(safeNext(next));
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Login failed.");
     } finally {

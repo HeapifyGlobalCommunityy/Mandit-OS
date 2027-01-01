@@ -64,6 +64,7 @@ main{padding:16px 20px 40px;max-width:1600px;margin:0 auto}
 .ev.fw{border-left:3px solid var(--warn)}
 .ev.fw q{display:block;color:var(--mute);font-size:12px;margin-top:3px}
 .gates{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px;margin-top:6px}
+.why{margin:6px 0 2px;padding-left:18px;font-size:13px;line-height:1.4}.why li{margin:2px 0}
 .gates span{font:500 11px "Geist Mono",monospace;text-align:center;padding:3px 0;border-radius:3px;background:#0f1216;color:var(--mute)}
 .gates span.hard{background:var(--bad);color:#111}.gates span.su{background:var(--warn);color:#111}
 .outcome{font-weight:700}.ALLOW,.PAID,.APPROVED{color:var(--good)}.BLOCK,.BLOCKED{color:var(--bad)}.STEP_UP{color:var(--warn)}
@@ -434,7 +435,7 @@ function handle(ev){
   else if (kind === 'tool_result') onResult(lane, d);
   else if (kind === 'layer') setLayer(d.layer, d.state, d.note);
   else if (kind === 'firewall' && d.findings.length) feed(lane, `Firewall: <b>${esc(d.severity)}</b> on ${esc(d.url.replace('https://',''))}: ${esc([...new Set(d.findings.map(f=>f.technique))].join(', '))}. Hidden text removed; page marked untrusted.<q>${esc(d.findings[0].excerpt)}</q>`, 'fw');
-  else if (kind === 'decision' && d.gates) feed(lane, `Policy <span class="outcome ${esc(d.outcome)}">${esc(d.outcome)}</span> · signed checkout ${esc(d.checkout_total)} · agent said ${esc(d.stated)} · payee ${esc(d.payee)}<div class="gates">${d.gates.map(g => `<span class="${g.fired ? g.kind : ''}" title="${esc(g.code||'passed')}">${esc(g.rule_id)}</span>`).join('')}</div>`, d.outcome === 'BLOCK' ? 'money' : d.outcome === 'ALLOW' ? 'good' : 'warn');
+  else if (kind === 'decision' && d.gates) feed(lane, `Policy <span class="outcome ${esc(d.outcome)}">${esc(d.outcome)}</span> · signed checkout ${esc(d.checkout_total)} · agent said ${esc(d.stated)} · payee ${esc(d.payee)}${(d.why||[]).length ? `<ul class="why">${d.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}<div class="gates">${d.gates.map(g => `<span class="${g.fired ? g.kind : ''}" title="${esc(g.code||'passed')}">${esc(g.rule_id)}</span>`).join('')}</div>`, d.outcome === 'BLOCK' ? 'money' : d.outcome === 'ALLOW' ? 'good' : 'warn');
   else if (kind === 'decision' && d.after_confirmation) feed(lane, `After the user's signature: <span class="outcome ${esc(d.outcome)}">${esc(d.outcome)}</span>`, 'good');
   else if (kind === 'confirm_request' && ev.replay) feed(lane, `Mandit asked the user to approve ${esc(d.total)} to ${esc(d.merchant)} on their device.`, 'warn');
   else if (kind === 'confirm_request') ask(d);

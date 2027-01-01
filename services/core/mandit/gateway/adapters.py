@@ -5,7 +5,7 @@ outside the cloud profile (``wiring.py`` refuses it):
 
 - ``FixtureAgentVerifier``: one dev agent and a static token, until Team 1's ``verify_request``
   (KYA JWT + RFC 9421 signature + nonce) exists. It proves nothing about key possession.
-- ``FixtureMandates``: mandates from a file, until the mandates module exists. No signature check.
+- ``FixtureMandates``: unsigned mandates for explicit test and demo fixtures only.
 - In-memory transactions, tool-call log and rate limiter (the spec's Redis bucket comes later).
 - ``Unavailable``: Team 3 proposals, Team 4 decisions and payments. Every call fails
   closed with 503 until those are wired.
@@ -33,7 +33,7 @@ from mandit.grounding.interface import Merchant
 from mandit.identity.interface import AgentContext
 from mandit.safety.interface import EgressPolicy, EgressRefused, resolve_checked
 
-from .errors import GatewayError, identity_error, unavailable
+from .errors import GatewayError, identity_error, mandate_error, unavailable
 from .ports import (
     DecisionView,
     EventSink,
@@ -122,6 +122,7 @@ class FixtureMandates:
             c = m["constraints"]
             view = MandateView(
                 mandate_id=m["mandate_id"],
+                mandate_version=m.get("version", 1),
                 user_id=m["user_id"],
                 agent_id=m["agent_id"],
                 allowed_merchants=tuple(c["allowed_merchants"]),
@@ -136,25 +137,25 @@ class FixtureMandates:
             )
         self._clock = clock
 
-    async def assert_usable(self, mandate_id: str, agent: AgentContext) -> MandateView:
+    async def assert_usable(
+        self, mandate_id: str, agent: AgentContext, *, expected_version: int | None = None
+    ) -> MandateView:
         m = self._by_id.get(mandate_id)
         now = self._clock()
         if m is None:
-            raise _mandate(404, "MANDATE_NOT_FOUND", "Mandate does not exist")
+            raise mandate_error("MANDATE_NOT_FOUND")
+        if expected_version is not None and m.view.mandate_version != expected_version:
+            raise mandate_error("MANDATE_SUPERSEDED")
         if m.status != "ACTIVE":
-            raise _mandate(410, "MANDATE_REVOKED", "Mandate is not active")
+            raise mandate_error(f"MANDATE_{m.status}")
         if now < m.not_before:
-            raise _mandate(422, "MANDATE_NOT_YET_VALID", "Mandate is not valid yet")
+            raise mandate_error("MANDATE_NOT_YET_VALID")
         if now >= m.expires_at:
-            raise _mandate(410, "MANDATE_EXPIRED", "Mandate has expired")
+            raise mandate_error("MANDATE_EXPIRED")
         thumb = m.agent_key_thumbprint
         if m.view.agent_id != agent.agent_id or (thumb and thumb != agent.key_thumbprint):
-            raise _mandate(403, "AGENT_NOT_BOUND_TO_MANDATE", "Mandate is bound to another agent")
+            raise mandate_error("AGENT_NOT_BOUND_TO_MANDATE")
         return m.view
-
-
-def _mandate(status: int, code: str, message: str) -> GatewayError:
-    return GatewayError(status, code, message, reason_class="MANDATE")
 
 
 def _aware(value: Any) -> datetime:
@@ -175,6 +176,7 @@ class InMemoryTransactions:
         txn = Transaction(
             f"txn_{ULID()}",
             mandate.mandate_id,
+            mandate.mandate_version,
             agent.agent_id,
             mandate.user_id,
             "OPEN",

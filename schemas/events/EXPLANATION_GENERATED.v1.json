@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "template_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "codes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "outcome": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "template_version",
+    "codes",
+    "outcome"
+  ],
+  "title": "EXPLANATION_GENERATED",
+  "type": "object"
+}

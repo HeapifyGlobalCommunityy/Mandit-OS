@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "key_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "route": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_ip_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "code",
+    "key_id",
+    "route",
+    "source_ip_hash"
+  ],
+  "title": "AGENT_AUTH_FAILED",
+  "type": "object"
+}

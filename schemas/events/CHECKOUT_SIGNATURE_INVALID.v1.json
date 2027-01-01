@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kid": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "kid",
+    "reason"
+  ],
+  "title": "CHECKOUT_SIGNATURE_INVALID",
+  "type": "object"
+}

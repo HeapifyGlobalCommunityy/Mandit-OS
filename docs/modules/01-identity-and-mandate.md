@@ -42,15 +42,15 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 | R5 | Not started | Key rotation and retirement, agent revocation endpoint, public directory, revocation list, issuer JWKS |
 | R6 | Not started | `sdk/python/mandit_sdk/` is empty. The live demo (`apps/demo-agent`) signs requests with its own helper. |
 | R7 | Done | `POST /v1/users/me/keys` (PR #13) |
-| R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway still reads fixture mandates (`gateway/wiring.py`), so it is not wired end to end. |
+| R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway uses `assert_usable` on every tool call and pins the owner and version when opening a transaction. |
 | R9 | Not started | `POST /v1/mandates/{id}/match` and the coded matching function (§7.5, §7.6) |
 | R10 | Not started | `reserve_spend` / `commit_spend` / `release_spend`. The payment orchestrator already calls them through its `MandateClient` protocol. |
 | R11 | Done | `apps/console` `/mandates/new`: form in major units (exact conversion to minor), plain-language review with the canonical JSON and digest, ES256 signing with a non-extractable WebCrypto key; list, detail and revoke screens. Login is Phase 1 seeded synthetic users (`scripts/seed.py`, `/v1/auth`). Merchants come from a configured id list resolved through the registry, as there is no merchant list endpoint. |
-| R12 | Not started | Amendment (`supersedes`). The column exists; v1 creation always sets it to `null`. |
+| R12 | Backend implemented | Signed amendments through section 7.2 and audit reads through section 7.3. Console changes are Phase 2. |
 
 Also done: `get_agent` and `is_active` lookups for Team 4 (PR #12).
 
-Next, in order: R10 (it blocks real payments), R9, gateway wiring to the mandate registry, R5 revocation (needed by Team 4 R11), R6, R12. Console login is Phase 1 only (REFERENCE §8): passkeys or OIDC replace the seeded users file later.
+Integration work: propagate the evaluated mandate version through payments, invalidate unredeemed tokens on revocation or supersession and add the console amendment diff. Console login is Phase 1 only (REFERENCE §8): passkeys or OIDC replace the seeded users file later.
 
 ## 3. Interfaces Provided to Other Teams
 
@@ -523,7 +523,11 @@ Field rules:
 
 ### 7.2 `POST /v1/mandates`
 
-R8 decision: use a client-generated `man_` ULID, version `1`, `supersedes: null`, and a fresh nonce. Send the **entire** signed object including these fields. No draft endpoint or server-side edits to signed fields. Conflicting IDs return `409 CONFLICT`; amendments and supersession are R12 and are refused until implemented. Timestamps use UTC milliseconds (`.sssZ`). Sign the 32 raw bytes of the SHA-256 digest using WebCrypto ECDSA/P-256 with SHA-256; encode the 64-byte `r || s` signature as unpadded base64url.
+Creation uses a client-generated `man_` ULID, version `1`, `supersedes: null`, and a fresh nonce. Send the **entire** signed object including these fields. No draft endpoint or server-side edits to signed fields. Conflicting IDs return `409 CONFLICT`. Timestamps use UTC milliseconds (`.sssZ`). Sign the 32 raw bytes of the SHA-256 digest using WebCrypto ECDSA/P-256 with SHA-256; encode the 64-byte `r || s` signature as unpadded base64url.
+
+For R12 submit a new signed document to this same endpoint. Keep the mandate ID, owner, agent ID and currency. Increment `version` by one and set `supersedes` to `<mandate_id>:<previous version>`. Use a nonce never used in that mandate's history. The server locks the current row, checks its status and expiry, and atomically supersedes it, inserts the new version and emits both events. Failure leaves the original unchanged.
+
+Malformed references return `400 MANDATE_MALFORMED`. A missing or unrelated predecessor returns `404 NOT_FOUND`. Stale or skipped versions, reused nonces and pending reservations return `409 CONFLICT`. After a conflict re-read and obtain fresh consent; do not automatically re-sign. Released reservations do not count. Committed amounts and counts carry forward; new limits must leave positive capacity (`422 OVER_TOTAL_CAP` or `TXN_COUNT_EXCEEDED`). Changing currency (`422 CURRENCY_MISMATCH`) or assigning another agent (`403 AGENT_NOT_BOUND_TO_MANDATE`) requires a new mandate.
 
 Response `201`:
 
@@ -553,6 +557,8 @@ Errors: `MANDATE_MALFORMED` (400), `MANDATE_SIGNATURE_INVALID` (422), `AGENT_REV
 Events: `MANDATE_CREATED` or `MANDATE_REJECTED`, and `MANDATE_SUPERSEDED` when applicable.
 
 ### 7.3 `GET /v1/mandates/{mandate_id}`
+
+By default detail and list reads return only the latest version. The owner or a verified service may pass `?version=N` for the stored signed document and lifecycle metadata without live balances. Historical versions are not valid for new purchases. Spend reservations must pass the approved `mandate_version` from the decision (legacy default `1`); a mismatch returns `MANDATE_SUPERSEDED` and requires a new evaluation.
 
 `GET /v1/mandates?limit=50&cursor=...` lists only the authenticated user's mandates in ID order. It returns `{items, next_cursor}`; the limit is 1 to 100. Detail reads require the owner, a verified service, or the bound agent **and key**. Unrelated callers receive `404` rather than confirmation that a mandate exists. Reserved and committed spend both reduce the available balance.
 

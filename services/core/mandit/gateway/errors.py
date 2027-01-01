@@ -35,3 +35,24 @@ def unavailable(what: str) -> GatewayError:
 def identity_error(code: str, message: str) -> GatewayError:
     status = 403 if code in _IDENTITY_FORBIDDEN else 401
     return GatewayError(status, code, message, reason_class="IDENTITY")
+
+
+_MANDATE_ERRORS = {
+    "MANDATE_NOT_FOUND": (404, "Mandate does not exist"),
+    "MANDATE_REVOKED": (410, "Mandate has been revoked"),
+    "MANDATE_EXPIRED": (410, "Mandate has expired"),
+    "MANDATE_NOT_YET_VALID": (422, "Mandate is not valid yet"),
+    "MANDATE_SUPERSEDED": (410, "Mandate has changed; open a new transaction"),
+    "MANDATE_EXHAUSTED": (422, "Mandate is exhausted"),
+    "MANDATE_REJECTED": (422, "Mandate was rejected"),
+    "AGENT_NOT_BOUND_TO_MANDATE": (403, "Mandate is not bound to this agent and key"),
+}
+
+
+def mandate_error(code: str) -> GatewayError:
+    if code == "NOT_FOUND":
+        code = "MANDATE_NOT_FOUND"
+    if code not in _MANDATE_ERRORS:
+        return unavailable("Mandate registry")
+    status, message = _MANDATE_ERRORS[code]
+    return GatewayError(status, code, message, reason_class="MANDATE")

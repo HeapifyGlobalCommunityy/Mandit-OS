@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
-DEFAULT_CONFIG_PATH = CONFIG_DIR / "site-scan-1.1.0.yaml"
+DEFAULT_CONFIG_PATH = CONFIG_DIR / "site-scan-1.2.0.yaml"
 FIXTURES_DIR = (
     CONFIG_DIR.parent / "fixtures" / "site_scan"
 )  # synthetic registry, reputation, examples
@@ -45,6 +45,8 @@ class SiteScanConfig:
     domain_new_days: int
     payment_processor_domains: tuple[str, ...]
     signals: dict[str, SignalConfig]
+    # DRIP_PRICING fires when the checkout exceeds the page price by more than this share.
+    drip_pricing_threshold: Decimal = Decimal("0.10")
 
     @property
     def enabled_signals(self) -> frozenset[str]:
@@ -94,6 +96,9 @@ def parse_config(raw: dict[str, Any]) -> SiteScanConfig:
             d.lower().rstrip(".") for d in raw.get("payment_processor_domains") or ()
         ),
         signals=signals,
+        drip_pricing_threshold=_decimal(
+            raw.get("drip_pricing_threshold", "0.10"), "drip_pricing_threshold"
+        ),
     )
 
 

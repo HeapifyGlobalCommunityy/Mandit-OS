@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "spent_minor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "txn_count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "spent_minor",
+    "txn_count"
+  ],
+  "title": "MANDATE_EXHAUSTED",
+  "type": "object"
+}

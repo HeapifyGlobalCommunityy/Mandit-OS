@@ -1,0 +1,100 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "components": {
+      "additionalProperties": false,
+      "properties": {
+        "G": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "C": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "S": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "R": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "P": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      },
+      "required": [
+        "G",
+        "C",
+        "S",
+        "R",
+        "P"
+      ],
+      "title": "TrustComponents",
+      "type": "object"
+    },
+    "weights": {
+      "additionalProperties": false,
+      "properties": {
+        "G": {
+          "type": "number",
+          "minimum": 0.0
+        },
+        "C": {
+          "type": "number",
+          "minimum": 0.0
+        },
+        "S": {
+          "type": "number",
+          "minimum": 0.0
+        },
+        "R": {
+          "type": "number",
+          "minimum": 0.0
+        },
+        "P": {
+          "type": "number",
+          "minimum": 0.0
+        }
+      },
+      "required": [
+        "G",
+        "C",
+        "S",
+        "R",
+        "P"
+      ],
+      "title": "TrustWeights",
+      "type": "object"
+    },
+    "score": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "band": {
+      "type": "string",
+      "minLength": 1
+    },
+    "trust_model_version": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "components",
+    "weights",
+    "score",
+    "band",
+    "trust_model_version"
+  ],
+  "title": "TRUST_SCORE_COMPUTED",
+  "type": "object"
+}

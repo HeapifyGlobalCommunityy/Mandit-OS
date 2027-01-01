@@ -162,6 +162,8 @@ CREATE TRIGGER ledger_no_mutation BEFORE UPDATE OR DELETE ON ledger_events
 
 The tamper demonstration and tests use a separate `mandit_tamper_test` role that exists only in the test and demo profiles.
 
+> **Phase 1 note (`explanations`):** Migration `0005` does not create a separate `explanations` table. Instead, `explain()` deterministically builds and redacts explanations on demand from recorded ledger events and verified `decision_inputs` snapshots, appending `EXPLANATION_GENERATED` to the evidence ledger (`services/core/mandit/evidence/explain.py`).
+
 ## 5. Event Envelope and Hash Chain
 
 ### 5.1 Envelope (`schemas/ledger-event.v1.json`)
@@ -227,6 +229,8 @@ Response `201`:
 Event: `TRANSACTION_OPENED`.
 
 ### 6.2 `GET /v1/transactions?status=&outcome=&merchant_id=&from=&to=&cursor=`
+
+Database-filtered and keyset-paginated (`(opened_at DESC, transaction_id DESC)`). `chain_status` is included when `LedgerService` is configured (`null` if unavailable).
 
 Response `200`:
 
@@ -329,9 +333,18 @@ Returns `application/json` containing:
 - every snapshot body
 - the explanation
 - the chain verification result
-- the Mandit public keys needed for offline verification (`ledger`, `policy`, `token` and `kya` JWKS)
+- the Mandit public keys needed for offline verification (`ledger`, plus optional `policy`, `token`, and `kya` keys when configured via `MANDIT_POLICY_PUBLIC_KEYS`/`MANDIT_POLICY_PUBLIC_KEY`, `MANDIT_TOKEN_PUBLIC_KEYS`/`MANDIT_TOKEN_PUBLIC_KEY`, and `MANDIT_KYA_PUBLIC_KEYS`/`MANDIT_KYA_PUBLIC_KEY`; private keys are never exported)
 
-A standalone verification script, `tools/verify_bundle.py`, must be able to verify a bundle offline.
+Verify an exported bundle offline without network or database access using an externally supplied trusted keys file (`--trusted-keys`, never trusting keys solely because they are embedded in the bundle):
+
+```bash
+python tools/verify_bundle.py --trusted-keys trusted_keys.json bundle.json
+python tools/verify_bundle.py --trusted-keys trusted_keys.json --json bundle.json
+# Historical pre-commitment bundles only:
+python tools/verify_bundle.py --trusted-keys trusted_keys.json --allow-legacy-uncommitted bundle.json
+```
+
+**Signed evidence vs. unsigned metadata:** `verify_bundle.py` establishes cryptographic validity strictly from signed ledger `events` (JCS SHA-256 hashes, Ed25519 signatures verified against `--trusted-keys`, `prev_hash` linkage, and `TRANSACTION_CLOSED` `event_hashes` ordered membership commitment) plus referenced `snapshots`. Unsigned derived fields (`transaction`, `explanation`, server `verification`) cannot pass or fail cryptographic verification; discrepancies are emitted as informational `metadata_warnings`.
 
 ### 6.8 `POST /internal/v1/evidence/events`
 
@@ -435,7 +448,7 @@ The timeline must make it obvious **where** an attack was stopped, for example b
 
 ### Event definitions
 
-`refs` lists the identifiers that must be present in the envelope's `refs` object. "Txn" indicates whether `transaction_id` is required.
+`refs` lists the identifiers that must be present in the envelope's `refs` object. "Txn" indicates whether `transaction_id` is required. In Phase 1, `confirmations`, `payment_tokens`, and `payments` rows from migration `0004` do not store `transaction_id`, so confirmation, token-lifecycle, and payment-result events mark `Txn` as `Optional` (accepted when present, `null` allowed until Team 4 propagates `transaction_id` through those tables).
 
 #### Identity and Mandate (Team 1)
 
@@ -466,8 +479,8 @@ The timeline must make it obvious **where** an attack was stopped, for example b
 | Event type | Txn | Required refs | Payload fields (v1) |
 |---|---|---|---|
 | `TOOL_CALL_RECEIVED` | Yes | `agent_id`, `tool_call_id` | `tool_name`, `args_hash`, `latency_ms` |
-| `TOOL_CALL_DENIED` | Yes | `agent_id`, `tool_call_id` | `tool_name`, `code`, `args_hash` |
-| `CONTENT_SEEN` | Yes | `content_id`, `tool_call_id` | `source_type`, `source_url`, `domain`, `content_hash`, `classification`, `fetched_at` |
+| `TOOL_CALL_DENIED` | Optional | `agent_id`, `tool_call_id` | `tool_name`, `code`, `args_hash` |
+| `CONTENT_SEEN` | Yes | `content_id` (optional: `tool_call_id`) | `source_type`, `source_url`, `domain`, `content_hash`, `classification`, `fetched_at`, `tool_call_id` (nullable) |
 | `SITE_SCANNED` | Yes | `content_id`, `scan_id` | `domain`, `site_risk_score`, `site_risk_level`, `signals[]` (codes), `scanner_version` |
 | `INJECTION_DETECTED` | Yes | `content_id`, `scan_id` | `severity`, `findings[]` (`technique`, `severity`, `targets[]`, `finding_id`), `detectors_enabled[]` |
 | `PII_IN_EGRESS` | Yes | `agent_id`, `tool_call_id` | `tool_name`, `pattern_types[]` (no values) |
@@ -492,19 +505,19 @@ The timeline must make it obvious **where** an attack was stopped, for example b
 | `DECISION_MADE` | Yes | `proposal_id`, `decision_id`, `mandate_id` | `attempt`, `outcome`, `stage`, `rules_fired[]` (`rule_id`, `code`, `effect`), `trust_score`, `policy_version`, `trust_model_version`, `inputs_hash`, `inputs_snapshot_id` |
 | `INCIDENT_LOGGED` | Yes | `proposal_id` | `incident_type`, `code`, `severity` |
 | `STEP_UP_REQUESTED` | Yes | `decision_id`, `confirmation_id` | `reasons[]` (codes), `challenge`, `expires_at` |
-| `CONFIRMATION_APPROVED` | Yes | `confirmation_id`, `user_id` | `challenge`, `key_id`, `signature_digest` |
-| `CONFIRMATION_REJECTED` | Yes | `confirmation_id`, `user_id` | `challenge`, `key_id` |
-| `CONFIRMATION_EXPIRED` | Yes | `confirmation_id` | `expired_at` |
-| `CONFIRMATION_INVALIDATED` | Yes | `confirmation_id` | `code`, `old_proposal_hash`, `new_proposal_hash` |
+| `CONFIRMATION_APPROVED` | Optional | `confirmation_id`, `user_id` | `challenge`, `key_id`, `signature_digest` |
+| `CONFIRMATION_REJECTED` | Optional | `confirmation_id`, `user_id` | `challenge`, `key_id` |
+| `CONFIRMATION_EXPIRED` | Optional | `confirmation_id` | `expired_at` |
+| `CONFIRMATION_INVALIDATED` | Optional | `confirmation_id` | `code`, `old_proposal_hash`, `new_proposal_hash` |
 | `TOKEN_ISSUED` | Yes | `token_id`, `proposal_id`, `decision_id` | `merchant_id`, `payee_id`, `amount_minor`, `currency`, `checkout_hash`, `rail`, `expires_at` (never the token value) |
 | `TOKEN_ISSUE_REFUSED` | Yes | `proposal_id`, `decision_id` | `code` |
-| `TOKEN_REDEEMED` | Yes | `token_id`, `payment_id` | `psp_payment_id`, `redeemed_at` |
-| `TOKEN_REDEMPTION_REJECTED` | Yes | `token_id` | `code`, `attempted{merchant_id, amount_minor, currency}` |
-| `TOKEN_EXPIRED` | Yes | `token_id` | `expired_at` |
-| `TOKEN_REVOKED` | Yes | `token_id` | `reason` |
+| `TOKEN_REDEEMED` | Optional | `token_id` (optional: `payment_id`) | `oneOf`: CAS redemption (`status: "REDEEMING"`, `idempotency_key`) or settled (`psp_payment_id`, `redeemed_at`) |
+| `TOKEN_REDEMPTION_REJECTED` | Optional | `token_id` | `code`, `attempted{merchant_id, amount_minor, currency}` |
+| `TOKEN_EXPIRED` | Optional | `token_id` | `expired_at` |
+| `TOKEN_REVOKED` | Optional | `token_id` | `reason` |
 | `PAYMENT_CREATED` | Yes | `payment_id`, `proposal_id`, `token_id` | `rail`, `amount_minor`, `currency` |
-| `PAYMENT_RESULT` | Yes | `payment_id`, `token_id` | `status`, `psp_payment_id`, `failure_code`, `reconciled` |
-| `WEBHOOK_REJECTED` | Optional | `payment_id` (if parsable) | `code`, `psp_event_id` |
+| `PAYMENT_RESULT` | Optional | `payment_id`, `token_id` | `status`, `psp_payment_id`, `failure_code`, `reconciled` |
+| `WEBHOOK_REJECTED` | Optional | `payment_id` (optional) | `code`, `psp_event_id` (optional/nullable) |
 | `WEBHOOK_REPLAYED` | Optional | `payment_id` | `psp_event_id` |
 
 #### Evidence and Experience (Team 5)

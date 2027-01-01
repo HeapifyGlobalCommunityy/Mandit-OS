@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "satisfied": {
+      "type": "boolean"
+    },
+    "violations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "signals": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "matcher_version": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "satisfied",
+    "violations",
+    "signals",
+    "matcher_version"
+  ],
+  "title": "MANDATE_MATCH_EVALUATED",
+  "type": "object"
+}

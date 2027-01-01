@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "psp_event_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "code"
+  ],
+  "title": "WEBHOOK_REJECTED",
+  "type": "object"
+}

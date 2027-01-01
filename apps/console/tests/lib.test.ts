@@ -4,6 +4,7 @@ import { b64urlDecode, b64urlEncode, hex } from "@/lib/b64url";
 import { canonicalize } from "@/lib/jcs";
 import { type UnsignedMandate, digest, sign, signChallenge, validate } from "@/lib/mandate";
 import { formatMinor, toMinor } from "@/lib/money";
+import { safeNext } from "@/lib/redirect";
 import { ulid } from "@/lib/ulid";
 
 describe("money", () => {
@@ -116,4 +117,14 @@ describe("mandate", () => {
       ),
     ).toBe(true);
   });
+});
+
+describe("safeNext", () => {
+  it("keeps paths on this origin", () => {
+    expect(safeNext("/mandates/new?x=1")).toBe("/mandates/new?x=1");
+  });
+  it.each([null, "", "//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example"])(
+    "sends %j to the home page",
+    (next) => expect(safeNext(next)).toBe("/"),
+  );
 });

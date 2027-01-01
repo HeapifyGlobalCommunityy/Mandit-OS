@@ -21,7 +21,7 @@ Legend: **Done**, **Partial**, **Not started**.
 | R2 | Per-call enforcement: identity, scope, mandate, egress, schema, rate limits | **Partial** | Signed identity requests verified; fixture mandates and in-memory rate limits remain |
 | R3 | Content fetching (merchant APIs, Playwright worker) | **Done** | Merchant API client, guarded static fetch, and the browser worker behind `MANDIT_BROWSER_FETCH=on` (`gateway/browser.py`) |
 | R4 | Content records: source, hash, timestamp, `UNTRUSTED` label | **Done** | PostgreSQL store with `MANDIT_SAFETY_STORE=postgres` (records, reports, findings, raw blobs, events in one transaction); memory by default |
-| R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | 9 of 10 signals. `SUSPICIOUS_SCRIPT` comes from the browser worker; `DRIP_PRICING` not implemented yet; Team 3's checkout snapshots are on `main` (PR #14), so it is unblocked |
+| R5 | Site scan: registry, look-alikes, TLS, domain age, checkout integrity | **Done** | All 10 signals. `SUSPICIOUS_SCRIPT` comes from the browser worker; `DRIP_PRICING` compares the page price with the signed checkout (`pricing` on `/v1/safety/site-scan`, config `site-scan-1.2.0`) |
 | R6 | Injection scan: hidden text, zero-width, comments, AI-addressed, payment overrides | **Done** | All 7 technique codes, plus authority claims and concealment |
 | R7 | Content classification | **Done** | Heuristic: product, checkout, policy, review, search, other |
 | R8 | Untrusted wrapping of tool responses | **Done** | Every tool response carries `provenance.trust: UNTRUSTED` |
@@ -128,7 +128,7 @@ risk = await safety.get_risk(proposal.source_ids, merchant_domain)   # snapshot 
 |---|---|---|
 | Wire the gateway to the signed mandate registry (PR #17) instead of fixture mandates (R2) | Team 2 + Team 1 | nothing |
 | Wire `merchant.create_checkout` to checkout snapshots and `purchase.*` to decisions and payments (R9) | Team 2 | proposals (Team 3 R4) for `purchase.propose` |
-| `DRIP_PRICING`: product-page price vs checkout total | Team 2 + Team 3 | nothing (checkout snapshots merged in #14) |
+| Pass `pricing` (page price + verified checkout snapshot) to the site scan from `merchant.create_checkout` | Team 2 | the R9 wiring above |
 | Run the browser worker in its own container with a network policy (I-2.6) | Team 2 + infra | a Compose/deploy setup |
 | SERVICE authentication on safety routes; `cloud` profile | Team 1 + Team 2 | Team 1 |
 | Evidence adapter for `EventSink` | Team 5 | EvidenceService |

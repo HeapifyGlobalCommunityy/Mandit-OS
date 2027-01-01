@@ -1,0 +1,128 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Actor Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "AGENT",
+            "USER",
+            "SERVICE"
+          ],
+          "title": "Actor Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    },
+    "event_hash": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Event Hash",
+      "type": "string"
+    },
+    "event_id": {
+      "pattern": "^evt_[0-9A-Za-z_-]{1,64}$",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "event_type": {
+      "pattern": "^[A-Z][A-Z0-9_]{1,63}$",
+      "title": "Event Type",
+      "type": "string"
+    },
+    "occurred_at": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|\\+00:00)$",
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "payload": {
+      "title": "Payload",
+      "type": "object"
+    },
+    "payload_hash": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Payload Hash",
+      "type": "string"
+    },
+    "prev_hash": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Prev Hash",
+      "type": "string"
+    },
+    "producer": {
+      "minLength": 1,
+      "title": "Producer",
+      "type": "string"
+    },
+    "refs": {
+      "additionalProperties": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Refs",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "seq": {
+      "minimum": 1,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "signature": {
+      "pattern": "^[A-Za-z0-9_-]{1,256}$",
+      "title": "Signature",
+      "type": "string"
+    },
+    "signer_key_id": {
+      "pattern": "^[A-Za-z0-9._-]{1,64}$",
+      "title": "Signer Key Id",
+      "type": "string"
+    },
+    "transaction_id": {
+      "anyOf": [
+        {
+          "pattern": "^txn_[0-9A-Za-z_-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Transaction Id"
+    }
+  },
+  "required": [
+    "event_id",
+    "seq",
+    "transaction_id",
+    "event_type",
+    "schema_version",
+    "producer",
+    "actor",
+    "refs",
+    "payload",
+    "payload_hash",
+    "prev_hash",
+    "event_hash",
+    "signer_key_id",
+    "signature",
+    "occurred_at"
+  ],
+  "title": "LedgerEventEnvelope",
+  "type": "object"
+}
