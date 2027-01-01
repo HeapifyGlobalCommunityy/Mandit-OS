@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 
 from mandit.common import events
 from mandit.common.crypto import b64url_decode, b64url_encode
+from mandit.mandates.interface import MandateError
 from mandit.tokens.interface import (
     DecisionProvider,
     GroundingProvider,
@@ -308,7 +309,20 @@ class TokenServiceImpl:
             )
 
         # 4. Re-verify mandate usability
-        mandate = await self.mandate_provider.assert_usable(mandate_id)
+        try:
+            mandate = await self.mandate_provider.assert_usable(mandate_id, session=session)
+        except MandateError as exc:
+            if exc.code not in {
+                "NOT_FOUND",
+                "MANDATE_EXPIRED",
+                "MANDATE_NOT_YET_VALID",
+                "MANDATE_REVOKED",
+                "MANDATE_SUPERSEDED",
+                "MANDATE_EXHAUSTED",
+                "MANDATE_REJECTED",
+            }:
+                raise
+            mandate = None
         if not mandate:
             await self._emit_event(
                 session,
@@ -328,7 +342,7 @@ class TokenServiceImpl:
             )
 
         # 5. Verify spend reservation belongs to this proposal and mandate
-        reservation = await self.mandate_provider.get_reservation(reservation_id)
+        reservation = await self.mandate_provider.get_reservation(reservation_id, session=session)
         if reservation is None:
             await self._emit_event(
                 session,

@@ -1,5 +1,6 @@
-"""Signed mandate v1. Do not coerce or default fields in the signed document."""
+"""Signed mandates. Do not coerce or default fields in the signed document."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
@@ -70,8 +71,8 @@ class Signature(Strict):
 
 class Mandate(Strict):
     mandate_id: Annotated[str, Field(pattern=r"^man_[0-7][0-9A-HJKMNP-TV-Z]{25}$")]
-    version: Annotated[int, Field(ge=1, le=1)]
-    supersedes: None
+    version: Annotated[int, Field(ge=1, le=2**31 - 1)]
+    supersedes: str | None
     user_id: Annotated[str, Field(pattern=r"^usr_[A-Za-z0-9_-]{1,64}$")]
     agent_id: Annotated[str, Field(pattern=r"^agt_[A-Za-z0-9_-]{1,64}$")]
     agent_key_thumbprint: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{43}$")]
@@ -81,6 +82,13 @@ class Mandate(Strict):
     expires_at: Timestamp
     nonce: Annotated[str, Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
     signature: Signature
+
+    @model_validator(mode="after")
+    def predecessor(self) -> "Mandate":
+        expected = None if self.version == 1 else f"{self.mandate_id}:{self.version - 1}"
+        if self.supersedes != expected:
+            raise ValueError("Expected the immediately preceding version of this mandate")
+        return self
 
     @field_validator("task_description")
     @classmethod
@@ -129,3 +137,33 @@ class MatchRequest(Strict):
             return datetime.fromisoformat(self.evaluated_at)
         except ValueError:
             raise MandateError("MANDATE_MALFORMED") from None
+
+
+SpendStatus = Literal["RESERVED", "COMMITTED", "RELEASED"]
+
+
+@dataclass(frozen=True)
+class SpendReservation:
+    reservation_id: str
+    mandate_id: str
+    proposal_id: str
+    amount_minor: int
+    currency: str
+    status: SpendStatus
+    created_at: datetime
+    spent_after_minor: int | None = None
+
+
+@dataclass(frozen=True)
+class UsableMandate:
+    mandate_id: str
+    version: int
+    user_id: str
+    agent_id: str
+    agent_key_thumbprint: str
+    constraints: Constraints
+    allowed_merchants: tuple[str, ...]
+    allowed_domains: tuple[str, ...]
+    not_before: datetime
+    expires_at: datetime
+    status: Literal["ACTIVE"]
