@@ -33,6 +33,7 @@ class MandateView:
     """The mandate fields the gateway enforces (modules/01 section 7.1)."""
 
     mandate_id: str
+    mandate_version: int
     user_id: str
     agent_id: str
     allowed_merchants: tuple[str, ...]
@@ -43,6 +44,7 @@ class MandateView:
 class Transaction:
     transaction_id: str
     mandate_id: str
+    mandate_version: int
     agent_id: str
     user_id: str
     status: str
@@ -130,7 +132,9 @@ class RequestVerifier(Protocol):
 
 
 class MandateProvider(Protocol):
-    async def assert_usable(self, mandate_id: str, agent: AgentContext) -> MandateView: ...
+    async def assert_usable(
+        self, mandate_id: str, agent: AgentContext, *, expected_version: int | None = None
+    ) -> MandateView: ...
 
 
 class TransactionStore(Protocol):

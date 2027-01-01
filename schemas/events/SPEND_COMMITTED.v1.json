@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reservation_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "reservation_id"
+  ],
+  "title": "SPEND_COMMITTED",
+  "type": "object"
+}

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from mandit.grounding.schemas import CheckoutSnapshot
+from mandit.grounding.schemas import CheckoutSnapshot, Proposal, ProposalCreate
 
 
 @dataclass(frozen=True)
@@ -74,3 +74,26 @@ class CheckoutSnapshotService(Protocol):
     ) -> CheckoutSnapshot:
         """Fetch a fresh signed checkout from the merchant and verify it (TOCTOU)."""
         ...
+
+
+class MandateLookup(Protocol):
+    """Checks whether a mandate exists (modules/03 section 6.1 MANDATE_NOT_FOUND)."""
+
+    async def get_mandate(self, mandate_id: str, session: Any = None) -> dict[str, Any] | None: ...
+
+
+class ProposalService(Protocol):
+    """Proposal intake and lookup contract (modules/03 sections 3 and 6)."""
+
+    async def create_proposal(
+        self,
+        req: ProposalCreate,
+        agent: Any,
+        session: Any = None,
+    ) -> Proposal: ...
+
+    async def get_proposal(
+        self,
+        proposal_id: str,
+        session: Any = None,
+    ) -> Proposal | None: ...

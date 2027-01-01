@@ -10,14 +10,24 @@ Without ``DATABASE_URL`` the database-backed routes answer 503; without a users 
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from mandit.common import events
 from mandit.confirmation import api as confirmation_api
 from mandit.confirmation.schemas import AuthenticationError
+from mandit.evidence import api as evidence_api
+from mandit.evidence.api import EvidenceCaller
+from mandit.evidence.runtime import EvidenceRuntime, configure_evidence_runtime
 from mandit.gateway import api as gateway_api
 from mandit.gateway.wiring import current_profile
 from mandit.grounding import api as grounding_api
@@ -67,24 +77,49 @@ def _confirmations_unavailable() -> Any:
     )
 
 
-def create_app(profile: str | None = None) -> FastAPI:
+def create_app(profile: str | None = None, *, runtime: EvidenceRuntime | None = None) -> FastAPI:
     profile = profile or current_profile()
     if profile == "cloud":
         raise RuntimeError("mandit.app wires fixture adapters; it is not for the cloud profile")
-    app = FastAPI(title=f"Mandit OS API ({profile})")
+    sessions = build_session_service(profile)
+
+    def evidence_user(token: str) -> EvidenceCaller | None:
+        # Console users are never auditors: the users file has no such claim.
+        if sessions is None:
+            return None
+        try:
+            return EvidenceCaller("USER", sessions.verify(f"Bearer {token}").user_id)
+        except SessionError:
+            return None
+
+    evidence = runtime or EvidenceRuntime.from_env(user_verifier=evidence_user)
+    engine: AsyncEngine | None = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await evidence.start()
+        try:
+            yield
+        finally:
+            await evidence.stop()
+            if engine is not None:
+                await engine.dispose()
+
+    app = FastAPI(title=f"Mandit OS API ({profile})", lifespan=lifespan)
     for router in (
         gateway_api.router,
         safety_api.router,
         safety_api.content_router,
         grounding_api.router,
+        grounding_api.checkouts_router,
         mandates_api.router,
         identity_api.router,
         session_api.router,
         confirmation_api.router,
+        evidence_api.router,
     ):
         app.include_router(router)
-
-    sessions = build_session_service(profile)
+    configure_evidence_runtime(app, evidence)
 
     def caller(request: Request) -> Caller | None:
         if sessions is None:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 
 from mandit.grounding.service import build_merchant_directory
 from mandit.safety.interface import EgressPolicy
@@ -22,7 +21,8 @@ from .adapters import (
     load_fixtures,
 )
 from .identity_adapter import GatewayIdentityVerifier
-from .ports import PageFetcher
+from .mandate_adapter import GatewayMandateProvider
+from .ports import MandateProvider, PageFetcher
 from .service import ABLATION_PROFILES, Gateway
 
 PROFILES = ("local", "test", "demo", "cloud")
@@ -58,25 +58,33 @@ def build_page_fetcher(profile: str) -> PageFetcher:
     return BrowserPageFetcher(http)
 
 
-@lru_cache(maxsize=4)
 def build_gateway(profile: str) -> Gateway:
     if profile == "cloud":
-        raise RuntimeError("gateway has no mandate store or persistent tool-call log yet")
+        raise RuntimeError("gateway has no persistent tool-call log yet")
+    store = os.environ.get("MANDIT_MANDATE_STORE", "postgres")
+    if store not in {"postgres", "fixture"}:
+        raise RuntimeError("MANDIT_MANDATE_STORE must be 'postgres' or 'fixture'")
+    if store == "fixture" and profile not in ABLATION_PROFILES:
+        raise RuntimeError("fixture mandates require the test or demo profile")
+    directory = build_merchant_directory()
     fx = load_fixtures()
-    demo_agent = os.environ.get("MANDIT_DEMO_AGENT_ID")
-    mandates = [
-        {**row, "agent_id": demo_agent} if row["mandate_id"] == "man_demo_laptop60k" else row
-        for row in fx["mandates"]
-        if row["mandate_id"] != "man_demo_laptop60k" or demo_agent
-    ]
+    mandates: MandateProvider
+    extra: frozenset[str] = frozenset()
+    if store == "fixture":
+        demo_agent = os.environ.get("MANDIT_DEMO_AGENT_ID")
+        mandates = FixtureMandates(
+            [{**row, "agent_id": demo_agent} for row in fx["mandates"] if demo_agent]
+        )
+        extra = frozenset(fx["demo_fetch_domains"])
+    else:
+        mandates = GatewayMandateProvider(os.environ.get("DATABASE_URL"), directory)
     events = CommonEventSink()
-    extra = frozenset(fx["demo_fetch_domains"]) if profile in ABLATION_PROFILES else frozenset()
     return Gateway(
         profile=profile,
         verifier=GatewayIdentityVerifier(),
-        mandates=FixtureMandates(mandates),
+        mandates=mandates,
         transactions=InMemoryTransactions(events),
-        directory=build_merchant_directory(),
+        directory=directory,
         merchants=HttpMerchantClient(),
         fetcher=build_page_fetcher(profile),
         safety=build_safety_service(profile),

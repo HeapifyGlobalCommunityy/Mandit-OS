@@ -93,9 +93,9 @@ def test_detectors_enabled_reflects_config_and_ablation():
     result = scan(scanner(profile="local"), "http://croma.mock.mandit.local/",
                   disabled=frozenset({"DOMAIN_LOOKALIKE"}))  # fmt: skip
     assert "DOMAIN_LOOKALIKE" not in result.detectors_enabled
-    # 1.1.0: SUSPICIOUS_SCRIPT is on (browser observations); DRIP_PRICING is still off.
+    # 1.2.0: SUSPICIOUS_SCRIPT and DRIP_PRICING are on; both fire only from caller observations.
     assert "SUSPICIOUS_SCRIPT" in result.detectors_enabled
-    assert "DRIP_PRICING" not in result.detectors_enabled
+    assert "DRIP_PRICING" in result.detectors_enabled
     assert "DOMAIN_NOT_IN_REGISTRY" in result.detectors_enabled
 
 
@@ -103,7 +103,7 @@ def test_to_dict_matches_spec_shape():
     tls = {"croma.mock.mandit.local": TlsResult(valid=True, issuer="Demo CA", days_to_expiry=80)}
     body = scan(scanner(tls), "https://croma.mock.mandit.local/").to_dict()
     assert body["tls"] == {"valid": True, "issuer": "Demo CA", "days_to_expiry": 80}
-    assert body["scanner_version"] == "site-scan-1.1.0"
+    assert body["scanner_version"] == "site-scan-1.2.0"
     assert body["site_risk_score"] == 0.0 and body["signals"] == []
 
 
@@ -126,3 +126,11 @@ def test_result_from_peercert():
     )
     expired = {"issuer": (), "notAfter": "Nov 20 00:00:00 2026 GMT"}
     assert result_from_peercert(expired, now).valid is False
+
+
+def test_older_configs_still_load_with_drip_pricing_off():
+    for version in ("1.0.0", "1.1.0"):
+        cfg = load_config(DEFAULT_CONFIG_PATH.with_name(f"site-scan-{version}.yaml"))
+        assert cfg.scanner_version == f"site-scan-{version}"
+        assert "DRIP_PRICING" not in cfg.enabled_signals
+        assert cfg.drip_pricing_threshold == Decimal("0.10")

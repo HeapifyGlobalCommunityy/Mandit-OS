@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempted": {
+      "additionalProperties": false,
+      "properties": {
+        "merchant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "amount_minor": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      },
+      "required": [
+        "merchant_id",
+        "amount_minor",
+        "currency"
+      ],
+      "title": "AttemptedRedemption",
+      "type": "object"
+    }
+  },
+  "required": [
+    "code",
+    "attempted"
+  ],
+  "title": "TOKEN_REDEMPTION_REJECTED",
+  "type": "object"
+}

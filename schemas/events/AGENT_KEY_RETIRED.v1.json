@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "key_id"
+  ],
+  "title": "AGENT_KEY_RETIRED",
+  "type": "object"
+}

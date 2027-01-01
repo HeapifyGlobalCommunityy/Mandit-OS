@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "psp_event_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "psp_event_id"
+  ],
+  "title": "WEBHOOK_REPLAYED",
+  "type": "object"
+}

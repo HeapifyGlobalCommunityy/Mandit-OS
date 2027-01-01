@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "alg": {
+      "type": "string",
+      "minLength": 1
+    },
+    "key_thumbprint": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "key_id",
+    "alg",
+    "key_thumbprint"
+  ],
+  "title": "USER_KEY_REGISTERED",
+  "type": "object"
+}

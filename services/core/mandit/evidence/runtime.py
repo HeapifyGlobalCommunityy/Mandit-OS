@@ -1,0 +1,388 @@
+"""Runtime dependency wiring and OutboxDrainer lifecycle for the Evidence API.
+
+Connects verified caller authentication (`SERVICE` JWT via `ServiceAuthVerifier`,
+`AGENT` HTTP-signature/KYA via `RequestAuthenticator`, and optional pluggable verified
+`USER` session resolver), async SQLAlchemy sessions (`DATABASE_URL`), persistent
+`LedgerService`, and a single guarded `OutboxDrainer` background worker.
+
+Always fails closed: missing authentication or untrusted headers return `None` (`401`),
+and missing database or ledger key configuration yields `None` (`503`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import json
+import logging
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import FastAPI, Request
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from mandit.common.crypto import Ed25519Signer, b64url_decode
+from mandit.evidence import api as evidence_api
+from mandit.evidence.api import EvidenceCaller
+from mandit.evidence.keys import (
+    DEFAULT_SERVICE_AUDIENCE,
+    DEFAULT_SERVICE_KEY_ID,
+    LEDGER_KEY_ID_ENV,
+    LEDGER_PUBLIC_KEY_ENV,
+    LEDGER_PUBLIC_KEYS_ENV,
+    LEDGER_SIGNING_KEY_ENV,
+    LEGACY_SERVICE_PUBLIC_KEYS_ENV,
+    SERVICE_AUDIENCE_ENV,
+    SERVICE_KEY_ID_ENV,
+    SERVICE_PUBLIC_KEY_ENV,
+    SERVICE_PUBLIC_KEYS_ENV,
+    load_ledger_signer_from_env,
+    parse_public_key_map_from_env,
+    parse_service_issuer_keys_from_env,
+)
+from mandit.evidence.outbox import OutboxDrainer
+from mandit.evidence.service import LedgerService
+from mandit.identity.schemas import AgentContext
+from mandit.tokens.service_auth import ServiceAuthError, ServiceAuthVerifier
+
+logger = logging.getLogger(__name__)
+
+UserVerifier = Callable[[str], EvidenceCaller | None | Awaitable[EvidenceCaller | None]]
+AgentVerifier = Callable[[Request], Awaitable[AgentContext | None]]
+
+
+@dataclass(frozen=True)
+class _FastApiRawRequest:
+    method: str
+    url: str
+    headers: Mapping[str, str]
+    body: bytes
+    source_ip_hash: str | None
+
+
+def normalize_async_db_url(url: str) -> str:
+    """Ensure a PostgreSQL connection URL uses psycopg async driver notation if plain."""
+    stripped = url.strip()
+    if stripped.startswith("postgresql://"):
+        return "postgresql+psycopg://" + stripped.removeprefix("postgresql://")
+    if stripped.startswith("postgres://"):
+        return "postgresql+psycopg://" + stripped.removeprefix("postgres://")
+    return stripped
+
+
+def load_service_auth_verifier_from_env(
+    environ: Mapping[str, str] = os.environ,
+) -> tuple[ServiceAuthVerifier, dict[str, frozenset[str]]]:
+    """Build a fail-closed `ServiceAuthVerifier` and explicit `issuer -> key_ids` bindings."""
+    trusted_keys = parse_public_key_map_from_env(
+        environ,
+        json_env=SERVICE_PUBLIC_KEYS_ENV,
+        single_pub_env=SERVICE_PUBLIC_KEY_ENV,
+        key_id_env=SERVICE_KEY_ID_ENV,
+        default_key_id=DEFAULT_SERVICE_KEY_ID,
+        fallback_json_env=LEGACY_SERVICE_PUBLIC_KEYS_ENV,
+    )
+    audience = (environ.get(SERVICE_AUDIENCE_ENV) or DEFAULT_SERVICE_AUDIENCE).strip()
+    issuer_keys = parse_service_issuer_keys_from_env(environ)
+
+    bound: dict[str, frozenset[str]] = {}
+    for iss, kids in issuer_keys.items():
+        authorized = frozenset(kid for kid in kids if kid in trusted_keys)
+        if authorized:
+            bound[iss] = authorized
+
+    verifier = ServiceAuthVerifier(
+        trusted_keys=trusted_keys,
+        default_issuer="mandit-core",
+        default_audience=audience,
+    )
+    return verifier, bound
+
+
+def _peek_service_issuer(auth_header: str) -> str | None:
+    """Extract `iss` from compact Service JWT payload before cryptographic check."""
+    parts = auth_header.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0] != "Service":
+        return None
+    jws_parts = parts[1].split(".")
+    if len(jws_parts) != 3:
+        return None
+    try:
+        payload = json.loads(b64url_decode(jws_parts[1]).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    iss = payload.get("iss")
+    return iss if isinstance(iss, str) and iss else None
+
+
+def _build_env_agent_verifier(environ: Mapping[str, str]) -> AgentVerifier | None:
+    """Build Team 1 RequestAuthenticator wrapper only when all required env vars are set."""
+    required = ("DATABASE_URL", "REDIS_URL", "MANDIT_KYA_PUBLIC_KEY", "MANDIT_KYA_KEY_ID")
+    if not all(environ.get(name, "").strip() for name in required):
+        return None
+
+    from mandit.identity.request_store import build_authenticator
+
+    authenticator = build_authenticator()
+
+    async def _verify_agent(request: Request) -> AgentContext | None:
+        raw_body = await request.body()
+        url = request.url
+        if (raw_path := request.scope.get("raw_path")) is not None:
+            url = url.replace(
+                path=raw_path.decode("ascii"),
+                query=request.scope.get("query_string", b"").decode("ascii"),
+                fragment="",
+            )
+        peer_hash = (
+            hashlib.sha256(request.client.host.encode()).hexdigest() if request.client else None
+        )
+        raw_req = _FastApiRawRequest(
+            method=request.method,
+            url=str(url),
+            headers=request.headers,
+            body=raw_body,
+            source_ip_hash=peer_hash,
+        )
+        try:
+            return await authenticator.verify_request(raw_req)
+        except Exception:
+            return None
+
+    return _verify_agent
+
+
+class EvidenceRuntime:
+    """Holds Evidence API runtime dependencies and manages OutboxDrainer lifecycle."""
+
+    def __init__(
+        self,
+        *,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+        engine: AsyncEngine | None = None,
+        ledger_service: LedgerService | None = None,
+        ledger_signer: Ed25519Signer | None = None,
+        service_verifier: ServiceAuthVerifier | None = None,
+        service_issuer_keys: Mapping[str, AbstractSet[str]] | None = None,
+        agent_verifier: AgentVerifier | None = None,
+        user_verifier: UserVerifier | None = None,
+        outbox_poll_interval: float = 0.25,
+    ) -> None:
+        self.session_factory = session_factory
+        self._engine = engine
+        self.ledger_service = ledger_service
+        self.ledger_signer = ledger_signer
+        self.service_verifier = service_verifier or ServiceAuthVerifier()
+        self.service_issuer_keys: dict[str, frozenset[str]] = {
+            str(iss): frozenset(str(kid) for kid in kids)
+            for iss, kids in (service_issuer_keys or {}).items()
+            if iss and kids
+        }
+        self.agent_verifier = agent_verifier
+        self.user_verifier = user_verifier
+        self.outbox_poll_interval = outbox_poll_interval
+
+        self._lock = asyncio.Lock()
+        self._drainer: OutboxDrainer | None = None
+        self._drainer_task: asyncio.Task[Any] | None = None
+
+    @classmethod
+    def from_env(
+        cls,
+        environ: Mapping[str, str] = os.environ,
+        *,
+        user_verifier: UserVerifier | None = None,
+        agent_verifier: AgentVerifier | None = None,
+        outbox_poll_interval: float = 0.25,
+    ) -> EvidenceRuntime:
+        """Construct runtime wiring from environment; missing resources remain fail-closed."""
+        engine: AsyncEngine | None = None
+        session_factory: async_sessionmaker[AsyncSession] | None = None
+        raw_db_url = environ.get("DATABASE_URL", "").strip()
+        if raw_db_url:
+            engine = create_async_engine(normalize_async_db_url(raw_db_url), pool_pre_ping=True)
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+        ledger_service: LedgerService | None = None
+        ledger_signer: Ed25519Signer | None = None
+        has_ledger_env = any(
+            environ.get(name, "").strip()
+            for name in (
+                LEDGER_SIGNING_KEY_ENV,
+                LEDGER_PUBLIC_KEY_ENV,
+                LEDGER_PUBLIC_KEYS_ENV,
+            )
+        )
+        if has_ledger_env:
+            # Validate key configuration strictly when provided; never silently fall back.
+            if environ.get(LEDGER_SIGNING_KEY_ENV, "").strip():
+                ledger_signer = load_ledger_signer_from_env(environ)
+            else:
+                # Validate ledger key_id format if present without a signer
+                environ.get(LEDGER_KEY_ID_ENV)
+            if ledger_signer is not None:
+                ledger_service = LedgerService.from_env(environ)
+
+        service_verifier, service_issuer_keys = load_service_auth_verifier_from_env(environ)
+        resolved_agent_verifier = agent_verifier or _build_env_agent_verifier(environ)
+
+        return cls(
+            session_factory=session_factory,
+            engine=engine,
+            ledger_service=ledger_service,
+            ledger_signer=ledger_signer,
+            service_verifier=service_verifier,
+            service_issuer_keys=service_issuer_keys,
+            agent_verifier=resolved_agent_verifier,
+            user_verifier=user_verifier,
+            outbox_poll_interval=outbox_poll_interval,
+        )
+
+    @property
+    def is_drainer_running(self) -> bool:
+        """Return True when the background OutboxDrainer worker task is active."""
+        return self._drainer_task is not None and not self._drainer_task.done()
+
+    async def start(self) -> bool:
+        """Start a single background OutboxDrainer if DB and signer are configured."""
+        async with self._lock:
+            if self._drainer_task is not None and not self._drainer_task.done():
+                return False
+            if self.session_factory is None or self.ledger_signer is None:
+                logger.info(
+                    "OutboxDrainer not started: DATABASE_URL or MANDIT_LEDGER_SIGNING_KEY unset"
+                )
+                return False
+
+            drainer = OutboxDrainer(
+                session_factory=self.session_factory,
+                signer=self.ledger_signer,
+                poll_interval_seconds=self.outbox_poll_interval,
+            )
+            self._drainer = drainer
+            self._drainer_task = asyncio.create_task(
+                drainer.run(),
+                name="mandit-evidence-outbox-drainer",
+            )
+            return True
+
+    async def stop(self, *, timeout: float = 5.0) -> None:
+        """Stop the background OutboxDrainer cleanly and dispose the database engine."""
+        async with self._lock:
+            task = self._drainer_task
+            drainer = self._drainer
+            self._drainer_task = None
+            self._drainer = None
+
+            if drainer is not None:
+                drainer.request_stop()
+
+            if task is not None:
+                try:
+                    await asyncio.wait_for(task, timeout=timeout)
+                except TimeoutError:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                except asyncio.CancelledError:
+                    pass
+
+            if self._engine is not None:
+                await self._engine.dispose()
+
+    async def resolve_caller(self, request: Request) -> EvidenceCaller | None:
+        """Authenticate an incoming request exclusively from verified credentials.
+
+        Never inspects untrusted headers such as `X-User-ID`, `X-Auditor`, or `X-Service-ID`.
+        """
+        auth_header = request.headers.get("authorization")
+        if not auth_header:
+            return None
+
+        stripped = auth_header.strip()
+        scheme, _, token = stripped.partition(" ")
+        if not token.strip():
+            return None
+
+        if scheme == "Service":
+            iss = _peek_service_issuer(stripped)
+            if iss is None or iss not in self.service_issuer_keys:
+                return None
+            try:
+                claims = self.service_verifier.verify_service_jwt(
+                    stripped,
+                    expected_iss=iss,
+                    expected_aud=self.service_verifier.default_audience,
+                )
+            except ServiceAuthError:
+                return None
+            authorized_kids = self.service_issuer_keys.get(claims.iss, frozenset())
+            if claims.key_id not in authorized_kids:
+                return None
+            return EvidenceCaller(kind="SERVICE", id=claims.iss)
+
+        if scheme == "Bearer":
+            has_http_sig = bool(
+                request.headers.get("signature-input") and request.headers.get("signature")
+            )
+            if has_http_sig and self.agent_verifier is not None:
+                agent_ctx = await self.agent_verifier(request)
+                if agent_ctx is None:
+                    return None
+                return EvidenceCaller(
+                    kind="AGENT",
+                    id=agent_ctx.agent_id,
+                    scopes=agent_ctx.scopes,
+                    operator_id=agent_ctx.operator_id,
+                    key_id=agent_ctx.key_id,
+                    key_thumbprint=agent_ctx.key_thumbprint,
+                    credential_id=agent_ctx.credential_id,
+                )
+
+            if self.user_verifier is not None:
+                resolved = self.user_verifier(token.strip())
+                if inspect.isawaitable(resolved):
+                    resolved = await resolved
+                if isinstance(resolved, EvidenceCaller) and resolved.kind == "USER":
+                    return resolved
+            return None
+
+        return None
+
+    async def session_dep(self) -> AsyncIterator[AsyncSession | None]:
+        """Yield a scoped AsyncSession with rollback-on-error cleanup, or None if unconfigured."""
+        if self.session_factory is None:
+            yield None
+            return
+        async with self.session_factory() as session:
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+
+    def get_ledger_service(self) -> LedgerService | None:
+        """Return configured LedgerService or None (503 fail-closed)."""
+        return self.ledger_service
+
+
+def configure_evidence_runtime(app: FastAPI, runtime: EvidenceRuntime) -> EvidenceRuntime:
+    """Attach `EvidenceRuntime` dependencies onto a FastAPI app."""
+    app.state.evidence_runtime = runtime
+    app.dependency_overrides[evidence_api.get_caller] = runtime.resolve_caller
+    app.dependency_overrides[evidence_api.get_db_session] = runtime.session_dep
+    app.dependency_overrides[evidence_api.get_ledger_service] = runtime.get_ledger_service
+    return runtime

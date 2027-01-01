@@ -11,6 +11,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -119,10 +120,6 @@ def envelope(
     }
 
 
-def owned_by(host: str, domains: tuple[str, ...] | frozenset[str]) -> bool:
-    return any(host == d or host.endswith("." + d) for d in domains)
-
-
 def find_pii(text: str) -> list[str]:
     return [name for name, pattern in PII_PATTERNS.items() if pattern.search(text)]
 
@@ -216,6 +213,12 @@ class Gateway:
             "purchase.request_execution": self._request_execution,
         }
 
+    async def aclose(self) -> None:
+        async with AsyncExitStack() as stack:
+            for adapter in (self._verifier, self._mandates):
+                if close := getattr(adapter, "aclose", None):
+                    stack.push_async_callback(close)
+
     # --- pipeline --------------------------------------------------------------------------------
     async def authenticate(self, request: GatewayRequest) -> AgentContext:
         return await self._verifier.verify_request(request)
@@ -243,7 +246,11 @@ class Gateway:
                 call = Call(tool_call_id, agent, None, mandate, *disabled)
             else:
                 txn = await self._resolve_transaction(request.headers, agent)
-                mandate = await self._mandates.assert_usable(txn.mandate_id, agent)
+                mandate = await self._mandates.assert_usable(
+                    txn.mandate_id, agent, expected_version=txn.mandate_version
+                )
+                if txn.user_id != mandate.user_id:
+                    raise GatewayError(404, "TRANSACTION_NOT_FOUND", "Unknown transaction")
                 self._check_scope(tool, agent)
                 parsed = self._parse(tool, args)
                 call = Call(tool_call_id, agent, txn, mandate, *disabled)
@@ -335,9 +342,7 @@ class Gateway:
         scheme, host = _host(url)
         await self._check_pii("web.fetch", unquote_plus(url), call)
         domains = frozenset(call.man.allowed_domains) | self._extra_fetch
-        if (scheme == "http" and self.profile == "cloud") or not owned_by(
-            host.rstrip("."), domains
-        ):
+        if (scheme == "http" and self.profile == "cloud") or host not in domains:
             raise _egress_denied()
         return host
 

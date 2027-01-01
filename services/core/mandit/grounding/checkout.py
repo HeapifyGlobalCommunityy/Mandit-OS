@@ -225,7 +225,12 @@ class DatabaseMerchantKeyProvider:
 class HttpMerchantKeyProvider:
     """Fetches JWKs from a merchant's ``/.well-known/merchant-keys.json`` endpoint."""
 
-    def __init__(self, http_client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        directory: MerchantDirectory | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._directory = directory
         self._client = http_client
 
     async def get_public_key(
@@ -236,9 +241,14 @@ class HttpMerchantKeyProvider:
         *,
         base_url: str | None = None,
     ) -> dict[str, Any] | None:
-        if not base_url:
+        resolved_base = base_url
+        if not resolved_base and self._directory is not None:
+            merchant = await self._directory.get_merchant(merchant_id)
+            if merchant is not None:
+                resolved_base = merchant.base_url
+        if not resolved_base:
             return None
-        url = f"{base_url.rstrip('/')}/.well-known/merchant-keys.json"
+        url = f"{resolved_base.rstrip('/')}/.well-known/merchant-keys.json"
         if self._client is not None:
             resp = await self._client.get(url, timeout=5.0)
         else:
@@ -261,12 +271,13 @@ class HttpMerchantCheckoutClient:
 
     async def fetch_signed_checkout(self, merchant: Merchant, checkout_id: str) -> str:
         url = f"{merchant.base_url.rstrip('/')}/v1/checkouts/{checkout_id}"
+        headers = {"Accept": "application/jose"}
         try:
             if self._client is not None:
-                resp = await self._client.get(url, timeout=5.0)
+                resp = await self._client.get(url, headers=headers, timeout=5.0)
             else:
                 async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(url)
+                    resp = await client.get(url, headers=headers)
         except httpx.HTTPError as exc:
             raise DependencyUnavailableError(
                 f"Failed to fetch fresh checkout from merchant: {exc}",

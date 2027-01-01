@@ -18,10 +18,22 @@ from .ports import (
     ProviderCheck,
     RegistryMerchant,
 )
+from .pricing import (
+    CheckoutTotals,
+    ListedPrice,
+    PricingError,
+    PricingObservation,
+    check_drip_pricing,
+)
 from .scanner import Signal, SiteScanner, SiteScanResult
 from .tls import SocketTlsProbe, StaticTlsProbe, TlsProbe, TlsResult
 
 __all__ = [
+    "CheckoutTotals",
+    "ListedPrice",
+    "PricingError",
+    "PricingObservation",
+    "check_drip_pricing",
     "DomainReputation",
     "DomainReputationStore",
     "FixtureMerchantRegistry",

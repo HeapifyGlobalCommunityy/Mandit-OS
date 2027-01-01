@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "content_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scan_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "site_risk_score": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "site_risk_level": {
+      "type": "string",
+      "minLength": 1
+    },
+    "signals": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "scanner_version": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "domain",
+    "site_risk_score",
+    "site_risk_level",
+    "signals",
+    "scanner_version"
+  ],
+  "title": "SITE_SCANNED",
+  "type": "object"
+}

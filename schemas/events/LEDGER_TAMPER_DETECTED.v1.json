@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "transaction",
+        "global"
+      ]
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "seq",
+          "code"
+        ],
+        "title": "LedgerFailureSummary",
+        "type": "object"
+      }
+    }
+  },
+  "required": [
+    "scope",
+    "failures"
+  ],
+  "title": "LEDGER_TAMPER_DETECTED",
+  "type": "object"
+}

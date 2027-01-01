@@ -1,6 +1,7 @@
 """Mount router and override both dependencies with verified auth and configured storage."""
 
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
@@ -8,21 +9,37 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from ulid import ULID
 
-from .schemas import MandateError, Revocation
-from .service import Caller, MandateRegistry, user
+from .matching import ProposedAction
+from .schemas import MandateError, MatchRequest, Revocation
+from .service import Caller, MandateRegistry, service_caller, user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/mandates", tags=["mandates"])
 STATUS = {
     "MANDATE_MALFORMED": 400,
     "UNAUTHENTICATED": 401,
     "FORBIDDEN": 403,
+    "AGENT_NOT_BOUND_TO_MANDATE": 403,
     "NOT_FOUND": 404,
     "CONFLICT": 409,
+    "MANDATE_EXPIRED": 410,
+    "MANDATE_REVOKED": 410,
+    "MANDATE_SUPERSEDED": 410,
     "MANDATE_SIGNATURE_INVALID": 422,
+    "MANDATE_NOT_YET_VALID": 422,
+    "MANDATE_EXHAUSTED": 422,
+    "MANDATE_REJECTED": 422,
     "AGENT_REVOKED": 422,
     "MERCHANT_NOT_IN_REGISTRY": 422,
+    "CURRENCY_MISMATCH": 422,
+    "OVER_TXN_CAP": 422,
+    "OVER_TOTAL_CAP": 422,
+    "TXN_COUNT_EXCEEDED": 422,
+    "INTERNAL_ERROR": 500,
     "DEPENDENCY_UNAVAILABLE": 503,
 }
 
@@ -79,8 +96,13 @@ async def respond(
         return JSONResponse(await action(caller, registry), status_code=status, headers=headers)
     except MandateError as exc:
         code = exc.code
-    except Exception:
+    except (SQLAlchemyError, OSError):
         code = "DEPENDENCY_UNAVAILABLE"
+    except Exception:
+        logger.exception("mandates request failed", extra={"request_id": request_id})
+        code = "INTERNAL_ERROR"
+    if code not in STATUS:
+        code = "INTERNAL_ERROR"
     return JSONResponse(
         {
             "error": {
@@ -124,10 +146,17 @@ async def list_owned(
 
 
 @router.get("/{mandate_id}")
-async def get(request: Request, mandate_id: str, caller: Auth, registry: Registry) -> JSONResponse:
-    return await respond(
-        request, caller, registry, lambda who, service: service.get(who, mandate_id)
-    )
+async def get(
+    request: Request, mandate_id: str, caller: Auth, registry: Registry, version: str | None = None
+) -> JSONResponse:
+    async def action(who: Caller, service: MandateRegistry) -> dict[str, Any]:
+        if version is None:
+            return await service.get(who, mandate_id)
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", version) or int(version) > 2**31 - 1:
+            raise MandateError("MANDATE_MALFORMED")
+        return await service.get(who, mandate_id, version=int(version))
+
+    return await respond(request, caller, registry, action)
 
 
 @router.post("/{mandate_id}/revoke")
@@ -141,5 +170,31 @@ async def revoke(
         except ValidationError:
             raise MandateError("MANDATE_MALFORMED") from None
         return await service.revoke(who, mandate_id, revocation.reason)
+
+    return await respond(request, caller, registry, action)
+
+
+@router.post("/{mandate_id}/match")
+async def match_action(
+    request: Request, mandate_id: str, caller: Auth, registry: Registry
+) -> JSONResponse:
+    async def action(who: Caller, service: MandateRegistry) -> dict[str, Any]:
+        service_caller(who)
+        try:
+            req = MatchRequest.model_validate(await body(request))
+        except ValidationError:
+            raise MandateError("MANDATE_MALFORMED") from None
+        header_txn = request.headers.get("mandit-transaction-id", "")
+        if header_txn and not re.fullmatch(r"txn_[A-Za-z0-9_-]{1,64}", header_txn):
+            raise MandateError("MANDATE_MALFORMED")
+        txn_id = req.transaction_id or (header_txn or None)
+        result = await service.match(
+            mandate_id,
+            ProposedAction.from_request(req),
+            caller=who,
+            transaction_id=txn_id,
+            proposal_id=req.proposal_id,
+        )
+        return result.to_dict()
 
     return await respond(request, caller, registry, action)

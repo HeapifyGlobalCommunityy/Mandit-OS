@@ -840,11 +840,15 @@ class PaymentOrchestratorImpl(PaymentOrchestrator):
             # Emit optional WEBHOOK_REJECTED event
             async with self._session_scope(session) as sess_rej:
                 if sess_rej is not None and hasattr(sess_rej, "add"):
+                    rej_refs = {"payment_id": payment_ref_early} if payment_ref_early else {}
+                    rej_payload: dict[str, Any] = {"code": exc.code}
+                    if psp_event_id_early:
+                        rej_payload["psp_event_id"] = psp_event_id_early
                     await self._emit_event(
                         sess_rej,
                         event_type="WEBHOOK_REJECTED",
-                        refs={"payment_id": str(payment_ref_early or "")},
-                        payload={"code": exc.code, "psp_event_id": str(psp_event_id_early or "")},
+                        refs=rej_refs,
+                        payload=rej_payload,
                     )
                     await self._commit(sess_rej)
             raise

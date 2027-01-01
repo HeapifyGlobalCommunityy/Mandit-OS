@@ -105,9 +105,10 @@ def test_signed_transaction_once_across_workers(database, monkeypatch):
 
             owner, foreign = await register(), await register()
             monkeypatch.setenv("MANDIT_DEMO_AGENT_ID", owner[0].agent.agent_id)
+            monkeypatch.setenv("MANDIT_MANDATE_STORE", "fixture")
             clients = []
             for _ in range(case["steps"][0]["concurrent_deliveries"]):
-                gateway = build_gateway.__wrapped__("test")
+                gateway = build_gateway("test")
                 app = FastAPI()
                 app.include_router(api.router)
 
@@ -122,7 +123,7 @@ def test_signed_transaction_once_across_workers(database, monkeypatch):
                         )
                     )
                 )
-                stack.push_async_callback(gateway._verifier.aclose)
+                stack.push_async_callback(gateway.aclose)
 
             def signed(account):
                 view, signer, token = account
