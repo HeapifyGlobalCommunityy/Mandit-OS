@@ -1,7 +1,7 @@
 # Same commands locally and in CI (.github/workflows/ci.yml). Run `make help` for the list.
 
 PYTHON ?= python
-PY_SRC := services sdk apps redteam scripts
+PY_SRC := services sdk apps redteam scripts tools
 STRICT_MODULES := services/core/mandit/common services/core/mandit/policy services/core/mandit/tokens
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.24.3
 
@@ -35,7 +35,7 @@ demo:
 lint:
 	$(PYTHON) -m ruff check $(PY_SRC)
 	$(PYTHON) -m ruff format --check $(PY_SRC)
-	$(PYTHON) -m mypy services/core/mandit
+	$(PYTHON) -m mypy services/core/mandit tools
 	$(PYTHON) -m mypy --strict $(STRICT_MODULES)
 
 format:

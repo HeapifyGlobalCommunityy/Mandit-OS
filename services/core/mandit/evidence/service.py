@@ -11,18 +11,19 @@ Implements PR #1 (Gate G1) and PR #3:
 """
 
 import copy
+import hashlib
 import inspect
-import json
 import os
-import re
+import threading
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from ulid import ULID
@@ -32,7 +33,31 @@ from mandit.common.crypto import (
     Ed25519Signer,
     b64url_decode,
     b64url_encode,
-    decode_fixed_base64url,
+)
+from mandit.evidence.keys import (
+    ALLOWED_BUNDLE_KEY_COMPONENTS,
+    export_public_key_map_b64,
+    load_component_public_keys_from_env,
+    load_ledger_public_keys_from_env,
+    load_ledger_signer_from_env,
+)
+from mandit.evidence.keys import (
+    LEDGER_KEY_ID_ENV as LEDGER_KEY_ID_ENV,
+)
+from mandit.evidence.keys import (
+    LEDGER_PUBLIC_KEY_ENV as LEDGER_PUBLIC_KEY_ENV,
+)
+from mandit.evidence.keys import (
+    LEDGER_PUBLIC_KEYS_ENV as LEDGER_PUBLIC_KEYS_ENV,
+)
+from mandit.evidence.keys import (
+    LEDGER_SIGNING_KEY_ENV as LEDGER_SIGNING_KEY_ENV,
+)
+from mandit.evidence.keys import (
+    MANDIT_LEDGER_KEY_ID as MANDIT_LEDGER_KEY_ID,
+)
+from mandit.evidence.keys import (
+    LedgerConfigurationError as LedgerConfigurationError,
 )
 from mandit.evidence.models import (
     LedgerEventModel,
@@ -55,22 +80,11 @@ from mandit.evidence.schemas import (
 from mandit.identity.schemas import AgentContext
 
 GENESIS = "sha256:" + "0" * 64
-MANDIT_LEDGER_KEY_ID = "mandit-ledger-2026-11"
-LEDGER_SIGNING_KEY_ENV = "MANDIT_LEDGER_SIGNING_KEY"
-LEDGER_KEY_ID_ENV = "MANDIT_LEDGER_KEY_ID"
-LEDGER_PUBLIC_KEY_ENV = "MANDIT_LEDGER_PUBLIC_KEY"
-LEDGER_PUBLIC_KEYS_ENV = "MANDIT_LEDGER_PUBLIC_KEYS"
 LEDGER_ADVISORY_LOCK_ID = 505_001
-
-_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 KeyResolver = (
     Mapping[str, ed25519.Ed25519PublicKey] | Callable[[str], ed25519.Ed25519PublicKey | None]
 )
-
-
-class LedgerConfigurationError(RuntimeError):
-    """Raised when required ledger signing or verification key configuration is missing/invalid."""
 
 
 class EvidenceError(RuntimeError):
@@ -114,101 +128,6 @@ class SnapshotIntegrityError(EvidenceError):
 
 class LedgerIntegrityError(EvidenceError):
     """Raised when querying the ledger hits a missing payload or broken invariant."""
-
-
-def _validate_key_id(key_id: str, env_name: str) -> str:
-    if not _KEY_ID_RE.fullmatch(key_id):
-        raise LedgerConfigurationError(f"{env_name} must be 1-64 characters of [A-Za-z0-9._-]")
-    return key_id
-
-
-def _decode_public_key(encoded: str, label: str) -> ed25519.Ed25519PublicKey:
-    try:
-        raw = decode_fixed_base64url(encoded.strip(), 32)
-        return ed25519.Ed25519PublicKey.from_public_bytes(raw)
-    except Exception as exc:
-        raise LedgerConfigurationError(
-            f"{label} must be canonical base64url of a 32-byte Ed25519 public key"
-        ) from exc
-
-
-def load_ledger_signer_from_env(environ: Mapping[str, str] = os.environ) -> Ed25519Signer:
-    """Load the persistent Ed25519 ledger signing key from configuration.
-
-    Reads `MANDIT_LEDGER_SIGNING_KEY` (canonical unpadded base64url of a 32-byte Ed25519 seed)
-    and optional `MANDIT_LEDGER_KEY_ID` (default `MANDIT_LEDGER_KEY_ID`). Fails closed with
-    `LedgerConfigurationError` if missing or malformed; never generates an ephemeral fallback.
-    """
-    key_id = _validate_key_id(
-        environ.get(LEDGER_KEY_ID_ENV) or MANDIT_LEDGER_KEY_ID,
-        LEDGER_KEY_ID_ENV,
-    )
-    encoded = environ.get(LEDGER_SIGNING_KEY_ENV, "").strip()
-    if not encoded:
-        raise LedgerConfigurationError(
-            f"{LEDGER_SIGNING_KEY_ENV} is not set; ledger signing is disabled"
-        )
-    try:
-        seed = decode_fixed_base64url(encoded, 32)
-    except ValueError as exc:
-        raise LedgerConfigurationError(
-            f"{LEDGER_SIGNING_KEY_ENV} must be canonical base64url of a 32-byte Ed25519 seed"
-        ) from exc
-    return Ed25519Signer(ed25519.Ed25519PrivateKey.from_private_bytes(seed), key_id=key_id)
-
-
-def load_ledger_public_keys_from_env(
-    environ: Mapping[str, str] = os.environ,
-) -> dict[str, ed25519.Ed25519PublicKey]:
-    """Load trusted Ed25519 ledger verification public keys indexed by key_id.
-
-    Supports:
-    - `MANDIT_LEDGER_PUBLIC_KEYS`: JSON object mapping `key_id -> base64url(32-byte raw public key)`
-    - `MANDIT_LEDGER_PUBLIC_KEY` (paired with `MANDIT_LEDGER_KEY_ID`)
-    - `MANDIT_LEDGER_SIGNING_KEY` (derives the active signer's public key)
-
-    Fails closed with `LedgerConfigurationError` if any configured key is malformed or none exist.
-    """
-    keys: dict[str, ed25519.Ed25519PublicKey] = {}
-
-    raw_map = environ.get(LEDGER_PUBLIC_KEYS_ENV, "").strip()
-    if raw_map:
-        try:
-            parsed = json.loads(raw_map)
-        except json.JSONDecodeError as exc:
-            raise LedgerConfigurationError(
-                f"{LEDGER_PUBLIC_KEYS_ENV} must be a valid JSON object"
-            ) from exc
-        if not isinstance(parsed, dict):
-            raise LedgerConfigurationError(
-                f"{LEDGER_PUBLIC_KEYS_ENV} must be a JSON object mapping key_id to public key"
-            )
-        for kid, pub_b64 in parsed.items():
-            if not isinstance(kid, str) or not isinstance(pub_b64, str):
-                raise LedgerConfigurationError(
-                    f"{LEDGER_PUBLIC_KEYS_ENV} entries must map string key_id to string public key"
-                )
-            _validate_key_id(kid, LEDGER_PUBLIC_KEYS_ENV)
-            keys[kid] = _decode_public_key(pub_b64, f"{LEDGER_PUBLIC_KEYS_ENV}[{kid}]")
-
-    single_pub = environ.get(LEDGER_PUBLIC_KEY_ENV, "").strip()
-    if single_pub:
-        kid = _validate_key_id(
-            environ.get(LEDGER_KEY_ID_ENV) or MANDIT_LEDGER_KEY_ID,
-            LEDGER_KEY_ID_ENV,
-        )
-        keys[kid] = _decode_public_key(single_pub, LEDGER_PUBLIC_KEY_ENV)
-
-    if environ.get(LEDGER_SIGNING_KEY_ENV, "").strip():
-        active_signer = load_ledger_signer_from_env(environ)
-        keys.setdefault(active_signer.key_id, active_signer.public_key)
-
-    if not keys:
-        raise LedgerConfigurationError(
-            "No ledger verification keys configured; set MANDIT_LEDGER_PUBLIC_KEYS, "
-            "MANDIT_LEDGER_PUBLIC_KEY, or MANDIT_LEDGER_SIGNING_KEY"
-        )
-    return keys
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -379,7 +298,22 @@ async def append_event(
         seq = int(head[0]) + 1
         prev_hash = str(head[1])
 
-    payload_hash = hashing.digest(payload)
+    effective_payload = dict(payload)
+    if (
+        event_type == "TRANSACTION_CLOSED"
+        and transaction_id is not None
+        and "event_hashes" not in effective_payload
+    ):
+        prior_res = await _maybe_await(
+            session.execute(
+                select(LedgerEventModel.event_hash)
+                .where(LedgerEventModel.transaction_id == transaction_id)
+                .order_by(LedgerEventModel.seq.asc())
+            )
+        )
+        effective_payload["event_hashes"] = [str(row[0]) for row in prior_res.all()]
+
+    payload_hash = hashing.digest(effective_payload)
     event_hash = compute_event_hash(
         seq=seq,
         prev_hash=prev_hash,
@@ -395,7 +329,7 @@ async def append_event(
     )
     signature = sign_event_hash(active_signer, event_hash)
 
-    await _insert_payload_idempotent(session, dialect, payload_hash, payload)
+    await _insert_payload_idempotent(session, dialect, payload_hash, effective_payload)
 
     event_row = LedgerEventModel(
         seq=seq,
@@ -425,7 +359,7 @@ async def append_event(
         producer=producer,
         actor=actor,
         refs=refs,
-        payload=payload,
+        payload=effective_payload,
         payload_hash=payload_hash,
         prev_hash=prev_hash,
         event_hash=event_hash,
@@ -753,6 +687,29 @@ async def verify(
     )
 
 
+@dataclass(frozen=True)
+class _VerifiedPrefixState:
+    verified_seq: int
+    verified_event_hash: str
+    seq1_hash: str
+    key_fingerprint: str
+
+
+def _resolve_session_ledger_id(session: Any) -> str:
+    """Identify the backing database engine/dialect so distinct stores never share cache."""
+    if hasattr(session, "get_bind"):
+        try:
+            bind = session.get_bind()
+            return f"sync:{id(getattr(bind, 'engine', bind))}"
+        except Exception:
+            pass
+    if hasattr(session, "bind"):
+        bind = session.bind
+        if bind is not None:
+            return f"async:{id(getattr(bind, 'engine', bind))}"
+    return f"session:{id(session)}"
+
+
 class LedgerService:
     """Configured core ledger service holding persistent signing and verification keys."""
 
@@ -761,6 +718,7 @@ class LedgerService:
         *,
         signer: Ed25519Signer,
         trusted_keys: KeyResolver | None = None,
+        component_public_keys: Mapping[str, Mapping[str, ed25519.Ed25519PublicKey]] | None = None,
     ) -> None:
         self._signer = signer
         if trusted_keys is None:
@@ -772,13 +730,35 @@ class LedgerService:
             merged.setdefault(signer.key_id, signer.public_key)
             self._trusted_keys = merged
 
+        self._verify_cache_lock = threading.Lock()
+        self._verified_progress: dict[str, _VerifiedPrefixState] = {}
+
+        self._component_public_keys: dict[str, dict[str, ed25519.Ed25519PublicKey]] = {}
+        if component_public_keys:
+            for component, key_map in component_public_keys.items():
+                if component not in ALLOWED_BUNDLE_KEY_COMPONENTS:
+                    raise ValueError(
+                        f"Unsupported bundle public key component '{component}'; "
+                        f"expected one of {sorted(ALLOWED_BUNDLE_KEY_COMPONENTS)}"
+                    )
+                if not key_map:
+                    continue
+                self._component_public_keys[component] = {
+                    str(kid): pub for kid, pub in key_map.items()
+                }
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> "LedgerService":
         """Instantiate from environment configuration; fails closed when key config is missing."""
         signer = load_ledger_signer_from_env(environ)
         trusted = load_ledger_public_keys_from_env(environ)
         trusted.setdefault(signer.key_id, signer.public_key)
-        return cls(signer=signer, trusted_keys=trusted)
+        component_keys = load_component_public_keys_from_env(environ)
+        return cls(
+            signer=signer,
+            trusted_keys=trusted,
+            component_public_keys=component_keys,
+        )
 
     async def append_event(
         self,
@@ -808,6 +788,159 @@ class LedgerService:
             occurred_at=occurred_at,
             signer=self._signer,
         )
+
+    def _trusted_keys_fingerprint(self) -> str | None:
+        if not isinstance(self._trusted_keys, Mapping):
+            return None
+        exported = export_public_key_map_b64(self._trusted_keys)
+        parts = [f"{kid}:{exported[kid]}" for kid in sorted(exported)]
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+    def invalidate_verification_cache(self) -> None:
+        """Clear all cached verified prefix checkpoints."""
+        with self._verify_cache_lock:
+            self._verified_progress.clear()
+
+    def get_verified_progress(self, session: Any) -> int:
+        """Return highest cached verified sequence number for `session`'s ledger, or 0."""
+        ledger_id = _resolve_session_ledger_id(session)
+        with self._verify_cache_lock:
+            state = self._verified_progress.get(ledger_id)
+            return state.verified_seq if state is not None else 0
+
+    async def verify_prefix_cached(
+        self,
+        session: Any,
+        *,
+        target_seq: int,
+    ) -> ChainVerification:
+        """Verify ledger prefix `1..target_seq` incrementally using cached progress.
+
+        - Verifies only newly appended events (`cached_seq..target_seq`) when the cached
+          key fingerprint and anchor hashes (`seq=1`, `seq=cached_seq`, row count) hold.
+        - Rebuilds from `seq=1` if anchors change, cache is invalidated, or key resolver is dynamic.
+        - Never caches tampered results or reports unverified data as verified.
+        """
+        if target_seq < 1:
+            return ChainVerification(
+                transaction_id=None,
+                status="VERIFIED",
+                checked_events=0,
+                first_seq=None,
+                last_seq=None,
+                failures=[],
+            )
+
+        ledger_id = _resolve_session_ledger_id(session)
+        key_fp = self._trusted_keys_fingerprint()
+
+        with self._verify_cache_lock:
+            cached = self._verified_progress.get(ledger_id)
+
+        if cached is not None and key_fp is not None and cached.key_fingerprint == key_fp:
+            anchor_stmt = (
+                select(LedgerEventModel.seq, LedgerEventModel.event_hash)
+                .where(LedgerEventModel.seq.in_((1, cached.verified_seq)))
+                .execution_options(populate_existing=True)
+            )
+            anchor_rows = (await _maybe_await(session.execute(anchor_stmt))).all()
+            anchors = {int(r[0]): str(r[1]) for r in anchor_rows}
+
+            cnt_stmt = (
+                select(func.count())
+                .select_from(LedgerEventModel)
+                .where(LedgerEventModel.seq <= cached.verified_seq)
+            )
+            prefix_count = int((await _maybe_await(session.execute(cnt_stmt))).scalar_one())
+
+            anchors_valid = (
+                anchors.get(1) == cached.seq1_hash
+                and anchors.get(cached.verified_seq) == cached.verified_event_hash
+                and prefix_count == cached.verified_seq
+            )
+            if anchors_valid:
+                if target_seq <= cached.verified_seq:
+                    return ChainVerification(
+                        transaction_id=None,
+                        status="VERIFIED",
+                        checked_events=0,
+                        first_seq=1,
+                        last_seq=target_seq,
+                        failures=[],
+                    )
+
+                delta_ver = await self.verify(
+                    session,
+                    seq_range=(cached.verified_seq, target_seq),
+                )
+                if delta_ver.status != "VERIFIED":
+                    return delta_ver
+
+                new_tail_res = await _maybe_await(
+                    session.execute(
+                        select(LedgerEventModel.event_hash)
+                        .where(LedgerEventModel.seq == target_seq)
+                        .limit(1)
+                        .execution_options(populate_existing=True)
+                    )
+                )
+                new_tail_row = new_tail_res.first()
+                if new_tail_row is not None and delta_ver.checked_events == (
+                    target_seq - cached.verified_seq + 1
+                ):
+                    with self._verify_cache_lock:
+                        cur = self._verified_progress.get(ledger_id)
+                        if (
+                            cur is not None
+                            and cur.seq1_hash == cached.seq1_hash
+                            and cur.key_fingerprint == key_fp
+                            and target_seq > cur.verified_seq
+                        ):
+                            self._verified_progress[ledger_id] = _VerifiedPrefixState(
+                                verified_seq=target_seq,
+                                verified_event_hash=str(new_tail_row[0]),
+                                seq1_hash=cached.seq1_hash,
+                                key_fingerprint=key_fp,
+                            )
+                return delta_ver
+
+            with self._verify_cache_lock:
+                self._verified_progress.pop(ledger_id, None)
+
+        full_ver = await self.verify(session, seq_range=(1, target_seq))
+        if full_ver.status != "VERIFIED":
+            with self._verify_cache_lock:
+                self._verified_progress.pop(ledger_id, None)
+            return full_ver
+
+        if key_fp is not None and full_ver.checked_events == target_seq:
+            bounds_stmt = (
+                select(LedgerEventModel.seq, LedgerEventModel.event_hash)
+                .where(LedgerEventModel.seq.in_((1, target_seq)))
+                .execution_options(populate_existing=True)
+            )
+            bounds = {
+                int(r[0]): str(r[1])
+                for r in (await _maybe_await(session.execute(bounds_stmt))).all()
+            }
+            seq1_h = bounds.get(1)
+            tail_h = bounds.get(target_seq)
+            if seq1_h is not None and tail_h is not None:
+                with self._verify_cache_lock:
+                    cur = self._verified_progress.get(ledger_id)
+                    if (
+                        cur is None
+                        or cur.seq1_hash != seq1_h
+                        or cur.key_fingerprint != key_fp
+                        or target_seq > cur.verified_seq
+                    ):
+                        self._verified_progress[ledger_id] = _VerifiedPrefixState(
+                            verified_seq=target_seq,
+                            verified_event_hash=tail_h,
+                            seq1_hash=seq1_h,
+                            key_fingerprint=key_fp,
+                        )
+        return full_ver
 
     async def verify(
         self,
@@ -960,11 +1093,17 @@ class LedgerService:
         if not isinstance(self._trusted_keys, Mapping):
             pk_bytes = self._signer.public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
             return {self._signer.key_id: b64url_encode(pk_bytes)}
-        exported: dict[str, str] = {}
-        for kid, pub_key in self._trusted_keys.items():
-            raw = pub_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
-            exported[kid] = b64url_encode(raw)
-        return exported
+        return export_public_key_map_b64(self._trusted_keys)
+
+    def export_bundle_public_keys_b64(self) -> dict[str, dict[str, str]]:
+        """Export available public verification keys for ledger and auxiliary components."""
+        bundle_keys: dict[str, dict[str, str]] = {"ledger": self.export_public_keys_b64()}
+        for component in sorted(ALLOWED_BUNDLE_KEY_COMPONENTS):
+            key_map = self._component_public_keys.get(component)
+            if not key_map:
+                continue
+            bundle_keys[component] = export_public_key_map_b64(key_map)
+        return bundle_keys
 
 
 _CLOSED_TRANSACTION_STATUSES: frozenset[str] = frozenset({"PAID", "BLOCKED", "ABANDONED", "FAILED"})
