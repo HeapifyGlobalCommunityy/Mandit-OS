@@ -309,8 +309,9 @@ calls a `make` target, so the same command reproduces it locally.
 
 | Check | Description | Status | Run locally |
 |---|---|---|---|
-| `lint` | Ruff (lint and format), mypy (strict for `common/`, `policy/`, `tokens/`); ESLint, Prettier, `tsc --noEmit` once the console exists | **Active** (Python only) | `make lint` |
-| `test-unit` | pytest (every module must import; per-module tests under `services/core/tests/`) against Postgres 16, Redis 7 and headless Chromium (`MANDIT_REQUIRE_BROWSER=1`: browser tests fail rather than skip); Vitest once the console exists | **Active** (pytest only) | `make browser` once, then `make test` |
+| `lint` | Ruff (lint and format), mypy (strict for `common/`, `policy/`, `tokens/`); console type checking runs in the `console` job; ESLint and Prettier are not set up yet | **Active** (Python) | `make lint` |
+| `test-unit` | pytest (every module must import; per-module tests under `services/core/tests/`) against Postgres 16, Redis 7 and headless Chromium (`MANDIT_REQUIRE_BROWSER=1`: browser tests fail rather than skip) | **Active** | `make browser` once, then `make test` |
+| `console` | `apps/console`: `npm ci`, Vitest, `next build` (type checks), `tsc --noEmit` on Node from `.nvmrc` | **Active** | `make console` |
 | `test-integration` | Compose-based integration suite | Planned (needs Compose) | n/a |
 | `redteam-scripted` | Scripted red-team corpus (`.github/workflows/redteam.yml`): validates every case, runs it against the in-process gateway and its `replayed_by` tests; a FAIL or ERROR at MEDIUM severity or above fails. INCONCLUSIVE cases are listed in the job summary. | **Active** | `make redteam` (Postgres and Redis as for `make test`) |
 | `contracts` | Schema validation; `interface.py` import-linter rules; generated types up to date | Planned | n/a |
@@ -410,9 +411,10 @@ Writing standards: precise language; tables for specifications; examples are val
 
 ### 11.3 TypeScript (console)
 
-- `strict: true`; ESLint and Prettier.
-- Types are generated from `schemas/`, not written by hand.
-- Use `lib/money.ts` for formatting and `lib/crypto.ts` for signing. Signing keys are non-extractable WebCrypto keys.
+- `strict: true` and `noUncheckedIndexedAccess`. ESLint and Prettier are planned, not set up.
+- Types are meant to be generated from `schemas/`; for now `lib/mandate.ts` declares them by hand and the API rejects any mismatch.
+- Use `lib/money.ts` for amounts (exact, no floats), `lib/jcs.ts` and `lib/mandate.ts` for canonical JSON and signing, `lib/keystore.ts` for the key. Signing keys are non-extractable WebCrypto keys.
+- The browser never holds the session token: it is an HttpOnly cookie, and `app/api/core` forwards only allow-listed routes.
 - Components that render amounts, merchants or reasons must render server-provided data only. Never render agent free text as authoritative.
 
 ### 11.4 Naming
