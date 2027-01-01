@@ -17,7 +17,7 @@ For amended mandates, `reserve_spend(..., mandate_version=...)` requires the ver
 | Piece | Status |
 |---|---|
 | Signed v1 creation, owner listing, authorized reads, revocation, expiry worker (R8) | Implemented (PR #17) |
-| Gateway uses this registry | **Not yet**: the gateway still reads `FixtureMandates` (`gateway/wiring.py`) |
+| Gateway uses this registry | `GatewayMandateProvider` verifies current consent on every call and pins the transaction version. Unsigned fixtures require explicit test/demo configuration. |
 | Matching with coded reasons (R9) | Implemented (`matching.py`, `MandateRegistry.match`, `POST /v1/mandates/{id}/match`) |
 | Spend reservation `reserve_spend` / `commit_spend` / `release_spend` (R10) | Implemented (`MandateRegistry.reserve_spend`, `commit_spend`, `release_spend`, `get_reservation`, `assert_usable`) |
 | Amendment through `supersedes` (R12) | Signed backend and audit reads implemented; console UI pending |

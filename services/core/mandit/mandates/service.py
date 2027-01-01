@@ -486,6 +486,7 @@ class MandateRegistry:
         mandate_id: str,
         agent: Any | None = None,
         *,
+        expected_version: int | None = None,
         session: AsyncSession | None = None,
     ) -> UsableMandate:
         if not mandate_id:
@@ -501,6 +502,8 @@ class MandateRegistry:
             )
             if row is None:
                 raise MandateError("NOT_FOUND")
+            if expected_version is not None and row.version != expected_version:
+                raise MandateError("MANDATE_SUPERSEDED")
             constraints = self._check_usable_row(row, datetime.now(UTC))
             if agent is not None:
                 agent_id = getattr(agent, "agent_id", None)

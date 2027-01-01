@@ -9,7 +9,7 @@ dev_agent:
   scopes: [transaction:open, merchant:read, web:fetch, checkout:create, purchase:propose,
            purchase:read, purchase:execute]
 
-# Until the mandates module exists. Allowed domains are those of the merchants in the registry.
+# Unsigned test/demo mandates, never a fallback for the signed registry.
 mandates:
   - mandate_id: man_demo_laptop60k
     user_id: usr_demo_user

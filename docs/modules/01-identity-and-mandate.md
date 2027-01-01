@@ -42,7 +42,7 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 | R5 | Not started | Key rotation and retirement, agent revocation endpoint, public directory, revocation list, issuer JWKS |
 | R6 | Not started | `sdk/python/mandit_sdk/` is empty. The live demo (`apps/demo-agent`) signs requests with its own helper. |
 | R7 | Done | `POST /v1/users/me/keys` (PR #13) |
-| R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway still reads fixture mandates (`gateway/wiring.py`), so it is not wired end to end. |
+| R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway uses `assert_usable` on every tool call and pins the owner and version when opening a transaction. |
 | R9 | Not started | `POST /v1/mandates/{id}/match` and the coded matching function (§7.5, §7.6) |
 | R10 | Not started | `reserve_spend` / `commit_spend` / `release_spend`. The payment orchestrator already calls them through its `MandateClient` protocol. |
 | R11 | Not started | Console app does not exist. The live demo (`apps/demo-agent`) has a mandate drafting and signing screen in its own console. |
@@ -50,7 +50,7 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 
 Also done: `get_agent` and `is_active` lookups for Team 4 (PR #12).
 
-Integration work: connect the gateway to the mandate registry, propagate the evaluated mandate version through payments, handle revocations and add the console amendment diff.
+Integration work: propagate the evaluated mandate version through payments, invalidate unredeemed tokens on revocation or supersession and add the console amendment diff.
 
 ## 3. Interfaces Provided to Other Teams
 
