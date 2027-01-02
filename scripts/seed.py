@@ -137,7 +137,10 @@ def main() -> int:
         print("DATABASE_URL is not set (see .env.example)", file=sys.stderr)
         return 2
 
-    result = asyncio.run(seed(url))
+    with asyncio.Runner(
+        loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    ) as runner:
+        result = runner.run(seed(url))
     local = Path(args.local_dir)
     key_path = local / "agents" / f"{result['agent_id']}.jwk.json"
     write_private(key_path, {"agent_id": result["agent_id"], "key_id": result["key_id"],
