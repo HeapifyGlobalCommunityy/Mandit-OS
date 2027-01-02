@@ -36,17 +36,19 @@ Team 4 is the **transaction execution team**. It turns the outputs of identity, 
 |---|---|---|
 | R1 | Done | 16 hard gates, step-up rules, Trust Score bands |
 | R2 | Done | Signed decision records with fired rules and an inputs hash |
-| R3 | Partial | Inputs are frozen into a snapshot dictionary, but Team 5's snapshot store does not exist |
+| R3 | Partial | Decision inputs are frozen. Persisting them in the evidence snapshot store requires a configured snapshot provider. |
 | R4 | Done | One RETRIEVE_MORE re-verification. The verification it calls is not implemented by Team 3. |
 | R5 | Done | Display payload, challenge, signed approval, expiry |
 | R6 | Partial | `apps/console` `/confirmations/[id]`: display payload only, reasons in plain language, chosen vs cheapest option, countdown, ES256 approve and reject over the challenge. `mandit.app` answers `503` for confirmations until the confirmation service is wired to the decision service, so the screen has not run against a real confirmation. |
 | R7 | Done | Issue, validate, atomic redeem, revoke, expire |
-| R8 | Done | TOCTOU revalidation, spend reservation through `MandateClient`, token, PSP call, reconciliation; ambiguous PSP outcomes keep the spend. `reserve_spend` itself is not implemented by Team 1 (R10). |
+| R8 | Done | TOCTOU revalidation, version-bound spend reservation through `MandateClient`, token, PSP call, reconciliation; ambiguous PSP outcomes keep the spend. |
 | R9 | Done | Card-like and UPI-like flows, signed webhooks, fault injection |
 | R10 | Done | `Idempotency-Key` on mutating payment endpoints |
-| R11 | Not started | Tokens can be revoked, but nothing listens for `AGENT_REVOKED` or `MANDATE_REVOKED` |
+| R11 | Worker implemented | `mandit.tokens.invalidation` consumes `AGENT_REVOKED`, `MANDATE_REVOKED`, `MANDATE_EXPIRED` and `MANDATE_SUPERSEDED`. Schedule it separately; agent events depend on R5. |
 
-Next: R11 (once Team 1 emits revocation events), wiring the confirmation service into `mandit.app` so R6 runs end to end, and replacing the Team 1, 3 and 5 stand-ins as those modules land.
+Decisions and confirmations bind the evaluated mandate ID and version. Payments pass that version to reservation and issuance; stale decisions require fresh evaluation. Token claims include `agent_id` and `mandate_version`. See [deployment and invalidation](../../services/core/mandit/tokens/README.md#version-binding-and-invalidation).
+
+Next: wire the confirmation service into `mandit.app` so R6 runs end to end, and replace remaining stand-ins as the other modules land.
 
 ## 3. Interfaces Provided to Other Teams
 

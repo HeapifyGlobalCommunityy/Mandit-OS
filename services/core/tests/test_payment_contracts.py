@@ -357,9 +357,16 @@ def test_protocol_adherence_with_test_doubles():
             proposal_id: str,
             amount_minor: int,
             currency: str,
+            *,
+            mandate_version: int,
             session: Any = None,
         ) -> Any:
-            return {"reservation_id": "res_001", "status": "RESERVED"}
+            return {
+                "reservation_id": "res_001",
+                "mandate_id": mandate_id,
+                "mandate_version": mandate_version,
+                "status": "RESERVED",
+            }
 
         async def commit_spend(self, reservation_id: str, session: Any = None) -> Any:
             return True

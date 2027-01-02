@@ -12,7 +12,7 @@ from typing import Any, cast
 from mandit.common import events, hashing
 from mandit.common.crypto import Ed25519Signer
 from mandit.policy.interface import PolicyEngine, PolicyRule
-from mandit.policy.models import ConfirmationModel, DecisionModel
+from mandit.policy.models import ConfirmationModel, DecisionModel, ensure_tz
 from mandit.policy.repository import DecisionRepository
 from mandit.policy.rules import ALL_HARD_GATES, ALL_STEP_UP_RULES
 from mandit.policy.schemas import (
@@ -483,22 +483,60 @@ class DecisionServiceImpl:
             )
         return await self._evaluate_with_inputs_and_session(inputs, session)
 
+    async def _check_confirmation_binding(self, session: Any, inputs: FrozenDecisionInputs) -> None:
+        """Only the stored approval for this exact step-up can authorize execution."""
+        approval = inputs.confirmation
+        if approval is None or approval.status != "APPROVED":
+            return
+        from mandit.confirmation.schemas import ConfirmationInvalidatedError
+
+        stored = await self.repository.get_confirmation(session, approval.confirmation_id)
+        if (
+            stored is None
+            or stored.status != "APPROVED"
+            or stored.response_signature != approval.response_signature
+            or ensure_tz(stored.expires_at) != approval.expires_at
+            or stored.user_id != inputs.mandate.user_id
+            or stored.proposal_id != inputs.proposal_id
+            or stored.proposal_hash != inputs.proposal_hash
+        ):
+            raise ConfirmationInvalidatedError("Confirmation does not match the stored approval")
+        original = await self.repository.get_decision(session, stored.decision_id)
+        if (
+            original is None
+            or original.outcome != DecisionOutcome.STEP_UP
+            or original.confirmation_id != approval.confirmation_id
+            or original.proposal_id != inputs.proposal_id
+            or original.proposal_hash != inputs.proposal_hash
+            or original.mandate_id != inputs.mandate.mandate_id
+            or original.mandate_version != inputs.mandate.version
+        ):
+            raise ConfirmationInvalidatedError(
+                "Confirmation is not bound to this proposal and mandate version",
+                code="CONFIRMATION_MANDATE_CHANGED",
+            )
+
     async def _evaluate_with_inputs_and_session(
         self, inputs: FrozenDecisionInputs, session: Any
     ) -> Decision:
+        mandate = inputs.mandate
+        if not isinstance(mandate.mandate_id, str) or not mandate.mandate_id.strip():
+            raise ValueError("Frozen mandate must have a mandate_id")
+        if type(mandate.version) is not int or mandate.version <= 0:
+            raise ValueError("Frozen mandate version must be a positive integer")
+        await self._check_confirmation_binding(session, inputs)
         snap_id, inputs_hash = await self._snapshot_inputs(session, inputs)
         result = self.engine.decide(inputs)
 
         # RETRIEVE_MORE bounded loop (Phase 4): attempt 1 records, refreshes, re-evaluates
         if result.outcome == DecisionOutcome.RETRIEVE_MORE and inputs.attempt == 1:
-            await self._record_decision(
+            await self._finalize_and_persist_decision(
                 session=session,
                 inputs=inputs,
                 result=result,
                 attempt=1,
                 inputs_snapshot_id=snap_id,
                 inputs_hash=inputs_hash,
-                confirmation_id=None,
             )
 
             refreshed_report = None
@@ -608,6 +646,8 @@ class DecisionServiceImpl:
             "expires_at": expires_at.isoformat(),
             "inputs_hash": inputs_hash,
             "inputs_snapshot_id": inputs_snapshot_id,
+            "mandate_id": inputs.mandate.mandate_id,
+            "mandate_version": inputs.mandate.version,
             "outcome": result.outcome.value
             if hasattr(result.outcome, "value")
             else str(result.outcome),
@@ -627,6 +667,8 @@ class DecisionServiceImpl:
             proposal_id=inputs.proposal_id,
             proposal_hash=inputs.proposal_hash,
             transaction_id=inputs.transaction_id,
+            mandate_id=inputs.mandate.mandate_id,
+            mandate_version=inputs.mandate.version,
             attempt=attempt,
             outcome=result.outcome,
             stage=result.stage,
@@ -692,96 +734,6 @@ class DecisionServiceImpl:
 
         return decision
 
-    async def _record_decision(
-        self,
-        session: Any,
-        inputs: FrozenDecisionInputs,
-        result: DecisionResult,
-        attempt: int,
-        inputs_snapshot_id: str,
-        inputs_hash: str,
-        confirmation_id: str | None = None,
-    ) -> Decision:
-        decision_id = f"dec_{uuid.uuid4().hex}"
-        evaluated_at = inputs.evaluated_at
-        expires_at = evaluated_at
-
-        sign_payload = {
-            "attempt": attempt,
-            "confirmation_id": confirmation_id,
-            "created_at": evaluated_at.isoformat(),
-            "decision_id": decision_id,
-            "expires_at": expires_at.isoformat(),
-            "inputs_hash": inputs_hash,
-            "inputs_snapshot_id": inputs_snapshot_id,
-            "outcome": result.outcome.value
-            if hasattr(result.outcome, "value")
-            else str(result.outcome),
-            "policy_version": self.engine.version,
-            "proposal_hash": inputs.proposal_hash,
-            "proposal_id": inputs.proposal_id,
-            "rules_fired": [r.to_dict() for r in result.rules_fired],
-            "stage": result.stage.value if hasattr(result.stage, "value") else str(result.stage),
-            "transaction_id": inputs.transaction_id,
-            "trust_model_version": getattr(inputs.verification.trust, "version", "trust-1.0.0"),
-            "trust_score": float(result.trust_score) if result.trust_score is not None else None,
-        }
-        signature = self.signer.sign_payload(sign_payload)
-
-        decision = Decision(
-            decision_id=decision_id,
-            proposal_id=inputs.proposal_id,
-            proposal_hash=inputs.proposal_hash,
-            transaction_id=inputs.transaction_id,
-            attempt=attempt,
-            outcome=result.outcome,
-            stage=result.stage,
-            rules_fired=result.rules_fired,
-            trust_score=result.trust_score,
-            policy_version=self.engine.version,
-            trust_model_version=getattr(inputs.verification.trust, "version", "trust-1.0.0"),
-            inputs_snapshot_id=inputs_snapshot_id,
-            inputs_hash=inputs_hash,
-            confirmation_id=confirmation_id,
-            expires_at=expires_at,
-            signature=signature,
-            created_at=evaluated_at,
-        )
-
-        model = DecisionModel.from_schema(decision)
-        await self.repository.save_decision(session, model)
-
-        await events.emit(
-            session,
-            transaction_id=inputs.transaction_id,
-            event_type="DECISION_MADE",
-            producer="policy",
-            actor={"type": "SERVICE", "id": "mandit-policy"},
-            refs={
-                "proposal_id": inputs.proposal_id,
-                "decision_id": decision_id,
-                "mandate_id": inputs.mandate.mandate_id,
-            },
-            payload={
-                "attempt": attempt,
-                "outcome": result.outcome.value
-                if hasattr(result.outcome, "value")
-                else str(result.outcome),
-                "stage": result.stage.value
-                if hasattr(result.stage, "value")
-                else str(result.stage),
-                "rules_fired": [r.to_dict() for r in result.rules_fired],
-                "trust_score": float(result.trust_score)
-                if result.trust_score is not None
-                else None,
-                "policy_version": self.engine.version,
-                "trust_model_version": getattr(inputs.verification.trust, "version", "trust-1.0.0"),
-                "inputs_hash": inputs_hash,
-                "inputs_snapshot_id": inputs_snapshot_id,
-            },
-        )
-        return decision
-
     async def evaluate(self, proposal_id: str, session: Any = None) -> Decision:
         """Gather inputs and run policy evaluation for the proposal."""
         if session is None and self.session_factory is not None:
@@ -837,6 +789,8 @@ class DecisionServiceImpl:
 
         if self.mandate_service is not None:
             mandate = await self.mandate_service.get(mandate_id)
+            if getattr(mandate, "mandate_id", None) != mandate_id:
+                raise ValueError("Resolved mandate does not match the proposal")
         else:
             raise ValueError("MandateService is required")
 

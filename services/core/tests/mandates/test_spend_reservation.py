@@ -93,6 +93,7 @@ def _mandate_row(**overrides: Any) -> MandateRow:
 
 def _spend_row(**overrides: Any) -> MandateSpendRow:
     base: dict[str, Any] = {
+        "mandate_version": 1,
         "reservation_id": "res_01JD3Z00000000000000000000",
         "mandate_id": "man_01JD3Z0000LAPTOP60K0000000",
         "proposal_id": "prp_01JD3Z00000000000000000000",
@@ -497,6 +498,8 @@ def _run_sql(scenario: Callable[[async_sessionmaker[AsyncSession]], Awaitable[No
 
 def _token_service(registry: MandateRegistry, mandate_id: str, proposal_id: str) -> Any:
     decision = SimpleNamespace(
+        mandate_id=mandate_id,
+        mandate_version=1,
         decision_id="dec_" + proposal_id,
         proposal_id=proposal_id,
         outcome="ALLOW",
@@ -534,7 +537,10 @@ MANDATE_B = "man_01JD3Z0000000000000000000B"
 
 
 async def _add_mandates(sessions: async_sessionmaker[AsyncSession]) -> None:
+    from test_signed_lifecycle import seed_registry
+
     async with sessions.begin() as session:
+        await seed_registry(session, sessions, {"agent_key_thumbprint": THUMBPRINT}, {})
         session.add(_mandate_row(mandate_id=MANDATE_A, nonce="nonce_a"))
         session.add(_mandate_row(mandate_id=MANDATE_B, nonce="nonce_b"))
 

@@ -1,7 +1,4 @@
-"""SQLAlchemy models for Policy decisions and Confirmations.
-
-Matches migration 0004_policy_and_payments.py exactly.
-"""
+"""SQLAlchemy models for Policy decisions and Confirmations."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -37,7 +34,7 @@ def ensure_tz(dt: Any) -> datetime | None:
 
 
 class DecisionModel(Base):
-    """SQLAlchemy model for decisions table matching migration 0004."""
+    """Stored policy decision; pre-binding decisions have no mandate reference."""
 
     __tablename__ = "decisions"
 
@@ -45,6 +42,8 @@ class DecisionModel(Base):
     proposal_id: Mapped[str] = mapped_column(Text, nullable=False)
     proposal_hash: Mapped[str] = mapped_column(Text, nullable=False)
     transaction_id: Mapped[str] = mapped_column(Text, nullable=False)
+    mandate_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mandate_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)
     outcome: Mapped[str] = mapped_column(Text, nullable=False)
     stage: Mapped[str] = mapped_column(Text, nullable=False)
@@ -78,6 +77,8 @@ class DecisionModel(Base):
             proposal_id=self.proposal_id,
             proposal_hash=self.proposal_hash,
             transaction_id=self.transaction_id,
+            mandate_id=self.mandate_id,
+            mandate_version=self.mandate_version,
             attempt=self.attempt,
             outcome=DecisionOutcome(self.outcome),
             stage=EvaluationStage(self.stage),
@@ -101,6 +102,8 @@ class DecisionModel(Base):
             proposal_id=d.proposal_id,
             proposal_hash=d.proposal_hash,
             transaction_id=d.transaction_id,
+            mandate_id=d.mandate_id,
+            mandate_version=d.mandate_version,
             attempt=d.attempt,
             outcome=d.outcome.value if hasattr(d.outcome, "value") else str(d.outcome),
             stage=d.stage.value if hasattr(d.stage, "value") else str(d.stage),

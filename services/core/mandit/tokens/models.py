@@ -6,7 +6,7 @@ Matches migration 0004_policy_and_payments.py exactly.
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, String, Text
+from sqlalchemy import BigInteger, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mandit.common.models import Base
@@ -34,6 +34,8 @@ class PaymentTokenModel(Base):
     proposal_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     decision_id: Mapped[str] = mapped_column(Text, nullable=False)
     mandate_id: Mapped[str] = mapped_column(Text, nullable=False)
+    mandate_version: Mapped[int | None] = mapped_column(Integer)
+    agent_id: Mapped[str | None] = mapped_column(Text)
     reservation_id: Mapped[str] = mapped_column(Text, nullable=False)
     merchant_id: Mapped[str] = mapped_column(Text, nullable=False)
     payee_id: Mapped[str] = mapped_column(Text, nullable=False)
@@ -59,6 +61,8 @@ class PaymentTokenModel(Base):
             proposal_id=self.proposal_id,
             decision_id=self.decision_id,
             mandate_id=self.mandate_id,
+            mandate_version=self.mandate_version,
+            agent_id=self.agent_id,
             reservation_id=self.reservation_id,
             merchant_id=self.merchant_id,
             payee_id=self.payee_id,
@@ -81,6 +85,8 @@ class PaymentTokenModel(Base):
             proposal_id=token.proposal_id,
             decision_id=token.decision_id,
             mandate_id=token.mandate_id,
+            mandate_version=token.mandate_version,
+            agent_id=token.agent_id,
             reservation_id=token.reservation_id,
             merchant_id=token.merchant_id,
             payee_id=token.payee_id,

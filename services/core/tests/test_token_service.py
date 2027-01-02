@@ -23,6 +23,7 @@ Tests:
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -32,6 +33,7 @@ from sqlalchemy.orm import sessionmaker
 
 from mandit.common.models import Base
 from mandit.mandates.interface import MandateError
+from mandit.payments.models import PaymentModel
 from mandit.tokens.models import PaymentTokenModel
 from mandit.tokens.schemas import (
     TokenErrorCode,
@@ -64,6 +66,7 @@ class MockDecision:
         self.transaction_id = transaction_id
         self.agent_id = "agent_01"
         self.mandate_id = "man_01"
+        self.mandate_version = 1
 
 
 class MockProposal:
@@ -113,6 +116,7 @@ class MockReservation:
         status: str = "RESERVED",
     ) -> None:
         self.reservation_id = reservation_id
+        self.mandate_version = 1
         self.proposal_id = proposal_id
         self.mandate_id = mandate_id
         self.amount_minor = amount_minor
@@ -145,13 +149,25 @@ class MockMandateProvider:
         self.usable = usable
         self.reservation = reservation if reservation is not None else MockReservation()
 
-    async def assert_usable(self, mandate_id: str, *, session: Any = None) -> Any:
+    async def assert_usable(
+        self, mandate_id: str, *, expected_version: int, payment_agent_id: str, session: Any
+    ) -> Any:
         if not self.usable:
             return None
-        return {"mandate_id": mandate_id, "status": "ACTIVE"}
+        return SimpleNamespace(
+            mandate_id=mandate_id,
+            version=expected_version,
+            agent_id=payment_agent_id,
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
 
-    async def get_reservation(self, reservation_id: str, *, session: Any = None) -> Any:
+    async def get_reservation(
+        self, reservation_id: str, *, session: Any = None, lock: bool = False
+    ) -> Any:
         return self.reservation
+
+    async def release_spend(self, reservation_id: str, *, reason: str, session: Any) -> None:
+        self.reservation.status = "RELEASED"
 
 
 class MockGroundingProvider:
@@ -257,6 +273,8 @@ def test_token_issuance_success(test_setup, db_session):
         assert claims["amount_minor"] == 500000
         assert claims["currency"] == "INR"
         assert claims["max_uses"] == 1
+        assert claims["mandate_version"] == issued.token_record.mandate_version == 1
+        assert claims["agent_id"] == issued.token_record.agent_id == "agent_01"
         assert claims["exp"] == int(issued.token_record.expires_at.timestamp())
 
         # Check database persistence
@@ -271,6 +289,38 @@ def test_token_issuance_success(test_setup, db_session):
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("version", [None, True, 0, -1, "2", 2])
+def test_issuance_refuses_malformed_or_unreserved_versions(test_setup, db_session, version):
+    test_setup["decision_provider"].decision.mandate_version = version
+    with pytest.raises(TokenIssueError):
+        asyncio.run(test_setup["service"].issue("dec_test_001", "res_01", session=db_session))
+
+
+@pytest.mark.parametrize("status", ["CREATED", "PENDING", "UNKNOWN"])
+def test_revoke_keeps_unsettled_spend(test_setup, db_session, status):
+    async def scenario():
+        service = test_setup["service"]
+        token = (await service.issue("dec_test_001", "res_01", session=db_session)).token_record
+        db_session.add(
+            PaymentModel(
+                payment_id="pay_1",
+                proposal_id=token.proposal_id,
+                token_id=token.token_id,
+                status=status,
+                amount_minor=token.amount_minor,
+                currency=token.currency,
+                rail=token.rail,
+            )
+        )
+        await db_session.flush()
+        await service.revoke(token.token_id, "cancelled", session=db_session)
+        assert test_setup["mandate_provider"].reservation.status == "RESERVED"
+        await service.mark_unknown(token.token_id, session=db_session)
+        assert (await service.get(token.token_id, db_session)).status == TokenStatus.REVOKED
+
+    asyncio.run(scenario())
+
+
 def test_token_issuance_reads_reservation_through_caller_session(test_setup, db_session):
     """The reservation is uncommitted at issue time, so only the caller's session can see it."""
     provider: MockMandateProvider = test_setup["mandate_provider"]
@@ -280,7 +330,7 @@ def test_token_issuance_reads_reservation_through_caller_session(test_setup, db_
 
     asyncio.run(test_setup["service"].issue("dec_test_001", "res_01", session=db_session))
 
-    provider.get_reservation.assert_awaited_once_with("res_01", session=db_session)
+    provider.get_reservation.assert_awaited_once_with("res_01", session=db_session, lock=True)
 
 
 def test_token_issuance_disallowed_outcomes(test_setup, db_session):
@@ -703,7 +753,7 @@ def test_mark_redeemed_and_failed(test_setup, db_session):
         await service.mark_failed(t_id, session=db_session)
         t2 = await service.get(t_id, session=db_session)
         assert t2 is not None
-        assert t2.status == TokenStatus.FAILED
+        assert t2.status == TokenStatus.REDEEMED
 
     asyncio.run(_run())
 

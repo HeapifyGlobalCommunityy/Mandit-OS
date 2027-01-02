@@ -78,6 +78,8 @@ class PaymentToken:
     expires_at: datetime
     issued_at: datetime
     redeemed_at: datetime | None = None
+    agent_id: str | None = None
+    mandate_version: int | None = None
 
     def __post_init__(self) -> None:
         if self.expires_at.tzinfo is None:
@@ -109,6 +111,8 @@ class TokenClaims:
     aud: str
     proposal_id: str
     mandate_id: str
+    mandate_version: int
+    agent_id: str
     decision_id: str
     merchant_id: str
     payee_id: str
@@ -128,6 +132,8 @@ class TokenClaims:
             "aud": self.aud,
             "proposal_id": self.proposal_id,
             "mandate_id": self.mandate_id,
+            "mandate_version": self.mandate_version,
+            "agent_id": self.agent_id,
             "decision_id": self.decision_id,
             "merchant_id": self.merchant_id,
             "payee_id": self.payee_id,

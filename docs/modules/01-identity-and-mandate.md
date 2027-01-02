@@ -44,13 +44,13 @@ Team 1 builds the **authorization foundation** of Mandit OS. Identity answers *w
 | R7 | Done | `POST /v1/users/me/keys` (PR #13) |
 | R8 | Done | Signed v1 creation, owner listing, authorized reads, idempotent revocation, expiry processing (PR #17). The gateway uses `assert_usable` on every tool call and pins the owner and version when opening a transaction. |
 | R9 | Not started | `POST /v1/mandates/{id}/match` and the coded matching function (§7.5, §7.6) |
-| R10 | Not started | `reserve_spend` / `commit_spend` / `release_spend`. The payment orchestrator already calls them through its `MandateClient` protocol. |
+| R10 | Done | `reserve_spend` / `commit_spend` / `release_spend` (PR #35). Payments reserve against the exact mandate version approved by policy. |
 | R11 | Done | `apps/console` `/mandates/new`: form in major units (exact conversion to minor), plain-language review with the canonical JSON and digest, ES256 signing with a non-extractable WebCrypto key; list, detail and revoke screens. Login is Phase 1 seeded synthetic users (`scripts/seed.py`, `/v1/auth`). Merchants come from a configured id list resolved through the registry, as there is no merchant list endpoint. |
 | R12 | Backend implemented | Signed amendments through section 7.2 and audit reads through section 7.3. Console changes are Phase 2. |
 
 Also done: `get_agent` and `is_active` lookups for Team 4 (PR #12).
 
-Integration work: propagate the evaluated mandate version through payments, invalidate unredeemed tokens on revocation or supersession and add the console amendment diff. Console login is Phase 1 only (REFERENCE §8): passkeys or OIDC replace the seeded users file later.
+Schedule the [token invalidation worker](../../services/core/mandit/tokens/README.md#version-binding-and-invalidation) separately from the evidence outbox drainer. The console amendment diff remains Phase 2. Console login is Phase 1 only (REFERENCE §8): passkeys or OIDC replace the seeded users file later.
 
 ## 3. Interfaces Provided to Other Teams
 

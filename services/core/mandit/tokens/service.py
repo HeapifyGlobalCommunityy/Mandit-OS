@@ -261,16 +261,22 @@ class TokenServiceImpl:
             )
         agent_id: str = str(raw_agent_id)
 
-        raw_mandate_id = getattr(proposal, "mandate_id", None) or getattr(
-            decision, "mandate_id", None
-        )
-        if not raw_mandate_id:
+        mandate_id = getattr(decision, "mandate_id", None)
+        version = getattr(decision, "mandate_version", None)
+        if (
+            not isinstance(mandate_id, str)
+            or not mandate_id
+            or mandate_id != getattr(proposal, "mandate_id", None)
+            or type(version) is not int
+            or version < 1
+            or decision.decision_id != decision_id
+            or decision.proposal_id != proposal.proposal_id
+        ):
             raise TokenIssueError(
                 TokenErrorCode.MANDATE_INVALID,
-                "Proposal missing mandate_id",
+                "Missing or mismatched approved mandate",
                 status_code=400,
             )
-        mandate_id: str = str(raw_mandate_id)
 
         raw_checkout_id = getattr(proposal, "checkout_id", None)
         if not raw_checkout_id:
@@ -309,21 +315,8 @@ class TokenServiceImpl:
             )
 
         # 4. Re-verify mandate usability
-        try:
-            mandate = await self.mandate_provider.assert_usable(mandate_id, session=session)
-        except MandateError as exc:
-            if exc.code not in {
-                "NOT_FOUND",
-                "MANDATE_EXPIRED",
-                "MANDATE_NOT_YET_VALID",
-                "MANDATE_REVOKED",
-                "MANDATE_SUPERSEDED",
-                "MANDATE_EXHAUSTED",
-                "MANDATE_REJECTED",
-            }:
-                raise
-            mandate = None
-        if not mandate:
+        valid_until = await self._authorization_expiry(mandate_id, version, agent_id, session)
+        if valid_until is None:
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
@@ -342,7 +335,9 @@ class TokenServiceImpl:
             )
 
         # 5. Verify spend reservation belongs to this proposal and mandate
-        reservation = await self.mandate_provider.get_reservation(reservation_id, session=session)
+        reservation = await self.mandate_provider.get_reservation(
+            reservation_id, session=session, lock=True
+        )
         if reservation is None:
             await self._emit_event(
                 session,
@@ -363,9 +358,16 @@ class TokenServiceImpl:
 
         res_proposal_id = getattr(reservation, "proposal_id", None)
         res_mandate_id = getattr(reservation, "mandate_id", None)
-        res_status = getattr(reservation, "status", "RESERVED")
+        res_status = getattr(reservation, "status", None)
+        reserved_version = getattr(reservation, "mandate_version", None)
 
-        if res_proposal_id != decision.proposal_id or res_mandate_id != mandate_id:
+        if (
+            res_proposal_id != decision.proposal_id
+            or res_mandate_id != mandate_id
+            or type(reserved_version) is not int
+            or reserved_version != version
+            or reservation.reservation_id != reservation_id
+        ):
             await self._emit_event(
                 session,
                 "TOKEN_ISSUE_REFUSED",
@@ -475,9 +477,13 @@ class TokenServiceImpl:
 
         # 8. Create and insert token model
         token_id = f"ptok_{uuid.uuid4().hex}"
-        expires_at = now + timedelta(minutes=TOKEN_VALIDITY_MINUTES)
+        expires_at = min(valid_until, now + timedelta(minutes=TOKEN_VALIDITY_MINUTES))
+        if expires_at <= datetime.now(UTC):
+            raise TokenIssueError(TokenErrorCode.MANDATE_INVALID, "Authorization expired", 410)
         token_model = PaymentTokenModel(
             token_id=token_id,
+            agent_id=agent_id,
+            mandate_version=version,
             proposal_id=decision.proposal_id,
             decision_id=decision_id,
             mandate_id=mandate_id,
@@ -502,6 +508,8 @@ class TokenServiceImpl:
         # 9. Sign compact JWS token
         claims = TokenClaims(
             jti=token_id,
+            agent_id=agent_id,
+            mandate_version=version,
             iss=TOKEN_ISSUER,
             aud=TOKEN_AUDIENCE,
             proposal_id=decision.proposal_id,
@@ -548,6 +556,68 @@ class TokenServiceImpl:
         return IssuedToken(
             token_record=token_model.to_schema(),
             signed_token=signed_token,
+        )
+
+    async def _authorization_expiry(
+        self, mandate_id: str, version: int, agent_id: str, session: Any
+    ) -> datetime | None:
+        try:
+            mandate = await self.mandate_provider.assert_usable(
+                mandate_id, expected_version=version, payment_agent_id=agent_id, session=session
+            )
+        except MandateError as exc:
+            if exc.code not in {
+                "NOT_FOUND",
+                "MANDATE_EXPIRED",
+                "MANDATE_NOT_YET_VALID",
+                "MANDATE_REVOKED",
+                "MANDATE_SUPERSEDED",
+                "MANDATE_EXHAUSTED",
+                "MANDATE_REJECTED",
+                "AGENT_NOT_BOUND_TO_MANDATE",
+            }:
+                raise
+            return None
+        if (
+            not mandate
+            or mandate.version != version
+            or mandate.agent_id != agent_id
+            or mandate.mandate_id != mandate_id
+        ):
+            return None
+        return ensure_tz(mandate.expires_at)
+
+    async def _current_binding(
+        self, token: PaymentToken, claims: dict[str, Any], session: Any
+    ) -> bool:
+        version, agent = token.mandate_version, token.agent_id
+        if (
+            not agent
+            or version is None
+            or version < 1
+            or claims.get("agent_id") != agent
+            or type(claims.get("mandate_version")) is not int
+            or claims["mandate_version"] != version
+            or claims.get("mandate_id") != token.mandate_id
+            or claims.get("decision_id") != token.decision_id
+            or claims.get("proposal_id") != token.proposal_id
+        ):
+            return False
+        valid_until = await self._authorization_expiry(token.mandate_id, version, agent, session)
+        if valid_until is None:
+            return False
+        reservation = await self.mandate_provider.get_reservation(
+            token.reservation_id, session=session, lock=True
+        )
+        return bool(
+            reservation
+            and reservation.status == "RESERVED"
+            and reservation.mandate_id == token.mandate_id
+            and reservation.mandate_version == version
+            and reservation.proposal_id == token.proposal_id
+            and reservation.amount_minor == token.amount_minor
+            and reservation.currency == token.currency
+            and min(valid_until, token.expires_at) > datetime.now(UTC)
         )
 
     async def redeem(
@@ -650,11 +720,30 @@ class TokenServiceImpl:
                 status_code=500,
             )
 
+        current = await self.get(jti, session)
+        if current is None:
+            raise TokenRedemptionRejected(TokenErrorCode.TOKEN_NOT_FOUND, "Unknown token", 404)
+        if current.status == TokenStatus.ISSUED and current.expires_at > now:
+            if not await self._current_binding(current, claims, session):
+                await self._emit_rejection(
+                    session, jti, current.proposal_id, TokenErrorCode.TOKEN_REVOKED, req
+                )
+                raise TokenRedemptionRejected(
+                    TokenErrorCode.TOKEN_REVOKED, "Token authorization no longer valid", 410
+                )
+        await session.execute(
+            select(PaymentTokenModel.token_id)
+            .where(PaymentTokenModel.token_id == jti)
+            .with_for_update()
+        )
+        now = datetime.now(UTC)
         # 3. Atomic CAS database update: ISSUED -> REDEEMING
         stmt = (
             update(PaymentTokenModel)
             .where(
                 PaymentTokenModel.token_id == jti,
+                PaymentTokenModel.agent_id == current.agent_id,
+                PaymentTokenModel.mandate_version == current.mandate_version,
                 PaymentTokenModel.status == TokenStatus.ISSUED.value,
                 PaymentTokenModel.expires_at > now,
                 PaymentTokenModel.merchant_id == req.merchant_id,
@@ -687,7 +776,11 @@ class TokenServiceImpl:
             return TokenRedeemResponse(token_id=jti, result="ACCEPTED", status="REDEEMING")
 
         # 4. CAS failed: query persisted record to diagnose failure cause
-        sel_stmt = select(PaymentTokenModel).where(PaymentTokenModel.token_id == jti)
+        sel_stmt = (
+            select(PaymentTokenModel)
+            .where(PaymentTokenModel.token_id == jti)
+            .execution_options(populate_existing=True)
+        )
         sel_res = await session.execute(sel_stmt)
         existing = sel_res.scalar_one_or_none()
 
@@ -854,7 +947,11 @@ class TokenServiceImpl:
 
         # Query database row
         if session is not None:
-            sel_stmt = select(PaymentTokenModel).where(PaymentTokenModel.token_id == jti)
+            sel_stmt = (
+                select(PaymentTokenModel)
+                .where(PaymentTokenModel.token_id == jti)
+                .execution_options(populate_existing=True)
+            )
             sel_res = await session.execute(sel_stmt)
             existing = sel_res.scalar_one_or_none()
             if existing is None:
@@ -884,13 +981,15 @@ class TokenServiceImpl:
                     else TokenErrorCode.TOKEN_REVOKED,
                 )
 
-            return TokenValidateResponse(
-                token_id=jti,
-                valid=True,
-                status=existing.status,
-            )
+            if not await self._current_binding(existing.to_schema(), claims, session):
+                return TokenValidateResponse(
+                    token_id=jti, valid=False, status="INVALID", reason=TokenErrorCode.TOKEN_REVOKED
+                )
+            return TokenValidateResponse(token_id=jti, valid=True, status=existing.status)
 
-        return TokenValidateResponse(token_id=jti, valid=True, status="ISSUED")
+        return TokenValidateResponse(
+            token_id=jti, valid=False, status="INVALID", reason="DEPENDENCY_UNAVAILABLE"
+        )
 
     async def get(
         self,
@@ -899,7 +998,11 @@ class TokenServiceImpl:
     ) -> PaymentToken | None:
         """Retrieve token record metadata by ID (never returns JWS)."""
         if session is not None:
-            stmt = select(PaymentTokenModel).where(PaymentTokenModel.token_id == token_id)
+            stmt = (
+                select(PaymentTokenModel)
+                .where(PaymentTokenModel.token_id == token_id)
+                .execution_options(populate_existing=True)
+            )
             res = await session.execute(stmt)
             row = res.scalar_one_or_none()
             if row is not None:
@@ -913,6 +1016,8 @@ class TokenServiceImpl:
         session: Any = None,
     ) -> TokenRevokeResponse:
         """Revoke an unredeemed payment token."""
+        from mandit.tokens.invalidation import revoke_issued
+
         if session is None:
             raise TokenError(
                 TokenErrorCode.TOKEN_REDEMPTION_FAILED,
@@ -947,15 +1052,11 @@ class TokenServiceImpl:
                 status_code=410,
             )
 
-        token.status = TokenStatus.REVOKED.value
-        await self._flush(session)
-
-        await self._emit_event(
-            session,
-            "TOKEN_REVOKED",
-            {"token_id": token_id, "proposal_id": token.proposal_id},
-            {"reason": reason},
-        )
+        if not await revoke_issued(session, self.mandate_provider, token, reason):
+            if token.status != TokenStatus.REVOKED.value:
+                raise TokenError(
+                    TokenErrorCode.TOKEN_ALREADY_REDEEMED, "Token no longer issued", 409
+                )
 
         return TokenRevokeResponse(token_id=token_id, status="REVOKED", reason=reason)
 
@@ -968,7 +1069,10 @@ class TokenServiceImpl:
         now = datetime.now(UTC)
         stmt = (
             update(PaymentTokenModel)
-            .where(PaymentTokenModel.token_id == token_id)
+            .where(
+                PaymentTokenModel.token_id == token_id,
+                PaymentTokenModel.status.in_(("ISSUED", "REDEEMING", "UNKNOWN")),
+            )
             .values(status=TokenStatus.REDEEMED.value, redeemed_at=now)
         )
         if session is not None and hasattr(session, "execute"):
@@ -983,7 +1087,10 @@ class TokenServiceImpl:
         """Mark token as FAILED following PSP terminal decline."""
         stmt = (
             update(PaymentTokenModel)
-            .where(PaymentTokenModel.token_id == token_id)
+            .where(
+                PaymentTokenModel.token_id == token_id,
+                PaymentTokenModel.status.in_(("ISSUED", "REDEEMING", "UNKNOWN")),
+            )
             .values(status=TokenStatus.FAILED.value)
         )
         if session is not None and hasattr(session, "execute"):
@@ -998,7 +1105,10 @@ class TokenServiceImpl:
         """Mark token as UNKNOWN following PSP gateway timeout."""
         stmt = (
             update(PaymentTokenModel)
-            .where(PaymentTokenModel.token_id == token_id)
+            .where(
+                PaymentTokenModel.token_id == token_id,
+                PaymentTokenModel.status.in_(("ISSUED", "REDEEMING")),
+            )
             .values(status=TokenStatus.UNKNOWN.value)
         )
         if session is not None and hasattr(session, "execute"):

@@ -28,6 +28,8 @@ class MandateClient(Protocol):
         proposal_id: str,
         amount_minor: int,
         currency: str,
+        *,
+        mandate_version: int,
         session: Any = None,
     ) -> Any: ...
 

@@ -276,7 +276,10 @@ class HttpPspClient(PspClient):
             )
 
         try:
-            return resp.json()
+            body = resp.json()
+            if not isinstance(body, dict):
+                raise ValueError("Expected a PSP response object")
+            return body
         except Exception as exc:
             raise PspInvalidResponseError(f"Invalid JSON response from PSP: {exc}") from exc
 

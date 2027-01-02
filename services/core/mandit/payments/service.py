@@ -233,7 +233,7 @@ class PaymentOrchestratorImpl(PaymentOrchestrator):
                 stmt = (
                     select(DecisionModel)
                     .where(DecisionModel.proposal_id == proposal_id)
-                    .order_by(DecisionModel.attempt.desc(), DecisionModel.created_at.desc())
+                    .order_by(DecisionModel.created_at.desc(), DecisionModel.attempt.desc())
                     .limit(1)
                 )
                 res = await session.execute(stmt)
@@ -353,6 +353,22 @@ class PaymentOrchestratorImpl(PaymentOrchestrator):
             if proposal is None:
                 raise ProposalNotFoundError(f"Proposal '{proposal_id}' not found")
 
+            mandate_id = getattr(decision, "mandate_id", None)
+            mandate_version = getattr(decision, "mandate_version", None)
+            if (
+                not isinstance(mandate_id, str)
+                or not mandate_id.strip()
+                or mandate_id != getattr(proposal, "mandate_id", None)
+                or type(mandate_version) is not int
+                or mandate_version <= 0
+            ):
+                raise MandateInvalidError("Decision lacks a valid binding to the proposal mandate")
+            proposal_version = getattr(proposal, "mandate_version", None)
+            if proposal_version is not None and (
+                type(proposal_version) is not int or proposal_version != mandate_version
+            ):
+                raise MandateInvalidError("Proposal and decision mandate versions differ")
+
             checkout_id = getattr(proposal, "checkout_id", None) or (
                 getattr(proposal, "checkout", {}).get("checkout_id")
                 if isinstance(getattr(proposal, "checkout", None), dict)
@@ -427,15 +443,10 @@ class PaymentOrchestratorImpl(PaymentOrchestrator):
                 )
 
             # 5. Reserve spend with MandateClient (Team 1)
-            mandate_id = getattr(proposal, "mandate_id", None) or getattr(
-                decision, "mandate_id", None
-            )
-            if not mandate_id:
-                raise MandateInvalidError("Proposal missing mandate_id")
-
             try:
                 reservation = await self.mandate_client.reserve_spend(
                     mandate_id=mandate_id,
+                    mandate_version=mandate_version,
                     proposal_id=proposal_id,
                     amount_minor=amount_minor,
                     currency=currency,
@@ -444,13 +455,22 @@ class PaymentOrchestratorImpl(PaymentOrchestrator):
             except Exception as exc:
                 raise SpendReservationError(f"Mandate spend reservation refused: {exc}") from exc
 
-            if reservation is None:
-                raise SpendReservationError("Mandate spend reservation returned None")
-
-            res_id = getattr(reservation, "reservation_id", None)
-            if res_id is None and isinstance(reservation, dict):
-                res_id = reservation.get("reservation_id")
-            reservation_id = str(res_id) if res_id is not None else str(reservation)
+            if isinstance(reservation, dict):
+                reservation_id = reservation.get("reservation_id")
+                reserved_mandate = reservation.get("mandate_id")
+                reserved_version = reservation.get("mandate_version")
+            else:
+                reservation_id = getattr(reservation, "reservation_id", None)
+                reserved_mandate = getattr(reservation, "mandate_id", None)
+                reserved_version = getattr(reservation, "mandate_version", None)
+            if (
+                not isinstance(reservation_id, str)
+                or not reservation_id.strip()
+                or reserved_mandate != mandate_id
+                or type(reserved_version) is not int
+                or reserved_version != mandate_version
+            ):
+                raise SpendReservationError("Reservation does not match the approved mandate")
 
             # 6. Issue scoped payment token (Team 4 Tokens)
             try:

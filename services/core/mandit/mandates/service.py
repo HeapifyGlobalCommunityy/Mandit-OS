@@ -463,6 +463,7 @@ class MandateRegistry:
         return SpendReservation(
             reservation_id=row.reservation_id,
             mandate_id=row.mandate_id,
+            mandate_version=row.mandate_version,
             proposal_id=row.proposal_id,
             amount_minor=row.amount_minor,
             currency=row.currency.strip(),
@@ -487,12 +488,13 @@ class MandateRegistry:
         agent: Any | None = None,
         *,
         expected_version: int | None = None,
+        payment_agent_id: str | None = None,
         session: AsyncSession | None = None,
     ) -> UsableMandate:
         if not mandate_id:
             raise MandateError("NOT_FOUND")
         async with self._ro(session) as db:
-            row = await db.scalar(
+            query = (
                 select(MandateRow)
                 .where(MandateRow.mandate_id == mandate_id)
                 .order_by(MandateRow.version.desc())
@@ -500,11 +502,21 @@ class MandateRegistry:
                 # A caller's session may hold an older copy, e.g. from before a revocation.
                 .execution_options(populate_existing=True)
             )
+            if payment_agent_id is not None:
+                if session is None or expected_version is None:
+                    raise MandateError("MANDATE_MALFORMED")
+                query = query.with_for_update(read=True)
+            row = await db.scalar(query)
             if row is None:
                 raise MandateError("NOT_FOUND")
             if expected_version is not None and row.version != expected_version:
                 raise MandateError("MANDATE_SUPERSEDED")
             constraints = self._check_usable_row(row, datetime.now(UTC))
+            if payment_agent_id is not None and (
+                row.agent_id != payment_agent_id
+                or not await agent_key_active(db, payment_agent_id, row.agent_key_thumbprint)
+            ):
+                raise MandateError("AGENT_NOT_BOUND_TO_MANDATE")
             if agent is not None:
                 agent_id = getattr(agent, "agent_id", None)
                 key_thumbprint = getattr(agent, "key_thumbprint", None)
@@ -529,11 +541,14 @@ class MandateRegistry:
         reservation_id: str,
         *,
         session: AsyncSession | None = None,
+        lock: bool = False,
     ) -> SpendReservation | None:
         if not reservation_id:
             return None
         async with self._ro(session) as db:
-            row = await db.get(MandateSpendRow, reservation_id, populate_existing=True)
+            row = await db.get(
+                MandateSpendRow, reservation_id, populate_existing=True, with_for_update=lock
+            )
             return None if row is None else self._reservation(row)
 
     async def reserve_spend(
@@ -550,6 +565,8 @@ class MandateRegistry:
     ) -> SpendReservation:
         if not mandate_id:
             raise MandateError("NOT_FOUND")
+        if type(mandate_version) is not int or mandate_version < 1:
+            raise MandateError("MANDATE_MALFORMED")
         if not proposal_id or amount_minor <= 0 or not currency:
             raise MandateError("MANDATE_MALFORMED")
         actor = caller if caller is not None else Caller("SERVICE", "svc_mandates")
@@ -579,6 +596,7 @@ class MandateRegistry:
             if existing is not None:
                 if (
                     existing.mandate_id == mandate_id
+                    and existing.mandate_version == mandate_version
                     and existing.amount_minor == amount_minor
                     and existing.currency.strip() == currency
                     and existing.status == "RESERVED"
@@ -611,6 +629,7 @@ class MandateRegistry:
             spend_row = MandateSpendRow(
                 reservation_id=f"res_{ULID()}",
                 mandate_id=mandate_id,
+                mandate_version=mandate_version,
                 proposal_id=proposal_id,
                 amount_minor=amount_minor,
                 currency=currency,

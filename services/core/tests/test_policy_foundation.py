@@ -4,8 +4,18 @@ Tests pure function determinism, stage transitions, severity resolution,
 trust score bands, and confirmation constraints (INV-07, INV-11).
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from mandit.common import events
+from mandit.common.crypto import verify_envelope
+from mandit.common.models import Base
+from mandit.confirmation.schemas import ConfirmationInvalidatedError
+from mandit.evidence.replay import parse_frozen_decision_inputs
 from mandit.policy.schemas import (
     AgentContext,
     CalculationResult,
@@ -23,8 +33,9 @@ from mandit.policy.schemas import (
     SelectionResult,
     TrustResult,
     VerificationReport,
+    to_snapshot_dict,
 )
-from mandit.policy.service import DefaultPolicyEngine, decide
+from mandit.policy.service import DecisionServiceImpl, DefaultPolicyEngine, decide
 
 
 class MockRule:
@@ -166,6 +177,52 @@ def create_sample_inputs(
         user_merchant_history=2,
         confirmation=confirmation,
     )
+
+
+@pytest.mark.anyio
+async def test_confirmed_decision_and_replay_use_only_the_original_mandate(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    service = DecisionServiceImpl()
+    inputs = create_sample_inputs(trust_score=0.75)
+    inputs = replace(inputs, mandate=replace(inputs.mandate, version=3))
+    monkeypatch.setattr(events._default_emitter, "emitted_events", [])
+    with Session(engine) as session:
+        step_up = await service.evaluate_with_inputs(inputs, session=session)
+        stored = await service.repository.get_confirmation(session, step_up.confirmation_id)
+        stored.status = "APPROVED"
+        stored.response_signature = {"value": "verified"}
+        approval = ConfirmationSnapshot(
+            confirmation_id=stored.confirmation_id,
+            status="APPROVED",
+            proposal_hash=inputs.proposal_hash,
+            expires_at=step_up.expires_at,
+            response_signature=stored.response_signature,
+            signature_verified=True,
+        )
+        confirmed = replace(inputs, confirmation=approval)
+        decision = await service.evaluate_with_inputs(confirmed, session=session)
+        assert decision.stage == EvaluationStage.CONFIRMATION
+        replay = parse_frozen_decision_inputs(to_snapshot_dict(confirmed))
+        assert decide(replay).outcome == decision.outcome == DecisionOutcome.ALLOW
+        assert replay.mandate.version == decision.mandate_version == 3
+        assert replay.mandate.mandate_id == decision.mandate_id == inputs.mandate.mandate_id
+        payload = decision.to_dict()
+        signature = payload.pop("signature")
+        assert verify_envelope(signature, payload, service.signer.public_key)
+        for mandate in (
+            replace(inputs.mandate, version=4),
+            replace(inputs.mandate, mandate_id="man_other"),
+        ):
+            with pytest.raises(ConfirmationInvalidatedError, match="mandate version"):
+                await service.evaluate_with_inputs(replace(confirmed, mandate=mandate), session)
+
+        original = await service.repository.get_decision(session, step_up.decision_id)
+        original.mandate_id = original.mandate_version = None
+        legacy = await service.get(step_up.decision_id, session)
+        assert legacy.mandate_version is None and legacy.mandate_id is None
+        with pytest.raises(ConfirmationInvalidatedError, match="mandate version"):
+            await service.evaluate_with_inputs(confirmed, session)
 
 
 def test_pure_decide_happy_path_allow() -> None:
