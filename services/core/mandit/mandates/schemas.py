@@ -146,6 +146,7 @@ SpendStatus = Literal["RESERVED", "COMMITTED", "RELEASED"]
 class SpendReservation:
     reservation_id: str
     mandate_id: str
+    mandate_version: int | None
     proposal_id: str
     amount_minor: int
     currency: str

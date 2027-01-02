@@ -10,7 +10,7 @@ Use `POST /v1/mandates` for both creation and amendment. Read the latest signed 
 
 `GET /v1/mandates/{id}?version=1` is an audit read for the owner or a verified service. It returns that stored document with its lifecycle metadata, not a historical balance. Ordinary reads, listing, matching and revocation use the latest version, including terminal versions.
 
-For amended mandates, `reserve_spend(..., mandate_version=...)` requires the version approved by the decision, not a fresh lookup at execution. A missing version means v1. The payments adapter must forward the frozen version before it can spend against amendments. Invalidating already issued tokens and the console diff are separate integration work.
+`reserve_spend(..., mandate_version=...)` records the version approved by the decision. The low-level API retains its v1 default for legacy callers, but payment execution requires an explicit frozen binding. See the [token worker](../tokens/README.md#version-binding-and-invalidation) for outstanding token cleanup. The console amendment diff remains separate.
 
 ## Status
 

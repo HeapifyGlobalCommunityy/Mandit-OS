@@ -82,6 +82,7 @@ class MockDecision:
         expires_at: datetime | None = None,
         transaction_id: str = "txn_api_001",
         mandate_id: str = "man_api_001",
+        mandate_version: int = 1,
         proposal_hash: str = "sha256:proposal_hash_001",
     ) -> None:
         self.proposal_hash = proposal_hash
@@ -91,6 +92,7 @@ class MockDecision:
         self.expires_at = expires_at or (datetime.now(UTC) + timedelta(minutes=15))
         self.transaction_id = transaction_id
         self.mandate_id = mandate_id
+        self.mandate_version = mandate_version
 
 
 class MockProposal:
@@ -166,11 +168,14 @@ class MockMandateClient:
         proposal_id: str,
         amount_minor: int,
         currency: str,
+        *,
+        mandate_version: int,
         session: Any = None,
     ) -> Any:
         return {
             "reservation_id": self.reservation_id,
             "mandate_id": mandate_id,
+            "mandate_version": mandate_version,
             "proposal_id": proposal_id,
             "amount_minor": amount_minor,
             "currency": currency,

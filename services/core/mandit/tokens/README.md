@@ -1,5 +1,25 @@
 # Scoped Payment Token Service
 
+## Version binding and invalidation
+
+Apply migrations 0010 and 0011 before deploying the policy, payments and token services together.
+Stop old issuers and redeemers first. New decisions bind the evaluated mandate ID and version;
+reservations, token rows and signed claims carry that same version. Tokens also bind the agent
+and expire no later than the mandate. Legacy decisions without bindings require fresh evaluation.
+
+With `DATABASE_URL` configured, schedule `python -m mandit.tokens.invalidation` from `services/core`.
+Each invocation retires up to 100 unbound legacy tokens and processes up to 100 outstanding
+revocation, supersession and expiry events. Run repeatedly to drain existing rows. Schedule
+`python -m mandit.mandates.expiry` separately. Agent revocation requires the R5 event producer.
+The worker reads `event_outbox` independently of the ledger appender. Retain relevant drafts
+until both `tokens_processed_at` and `appended_at` are set. On failure retry the command:
+each event's acknowledgement, token revocations, eligible releases and audit events commit together.
+
+Redemption rechecks the current mandate, agent/key and reservation in the caller's database
+transaction even if delivery is delayed. Only `ISSUED` tokens are revoked. Reservations attached
+to in-flight or uncertain payments stay held for payment reconciliation. Never infer an old
+approval from the latest mandate. Drain in-flight payments before rolling back these migrations.
+
 `services/core/mandit/tokens/` implements the Scoped Payment Token Service for Mandit OS per `docs/modules/04-policy-and-payments.md` §7 and `docs/REFERENCE.md` §6 & §9.
 
 ## Capabilities

@@ -141,8 +141,12 @@ def test_setup():
     db_user_key_service = DatabaseUserKeyService(session_factory_or_session=session)
 
     # Initial decision
+    conf_id = "cnf_alice_01"
     init_dec = DecisionModel(
         decision_id="dec_init_01",
+        mandate_id="man_01",
+        mandate_version=1,
+        confirmation_id=conf_id,
         proposal_id="prop_01",
         proposal_hash="sha256:prop01hash",
         transaction_id="txn_01",
@@ -165,7 +169,6 @@ def test_setup():
     session.add(init_dec)
     session.commit()
 
-    conf_id = "cnf_alice_01"
     display = {
         "merchant": {"merchant_id": "mer_test", "legal_name": "Test Merchant"},
         "items": [{"title": "Item 1", "quantity": 1, "amount_minor": 10000}],

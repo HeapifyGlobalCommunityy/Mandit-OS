@@ -642,10 +642,25 @@ class ManditGateway:
     async def is_active(self, agent_id: str, key_id: str | None = None) -> bool:
         return agent_id == AGENT.agent_id
 
-    async def assert_usable(self, mandate_id: str, *, session: Any = None) -> Any:
-        if self.revoked:
+    async def assert_usable(
+        self, mandate_id: str, *, expected_version: int, payment_agent_id: str, session: Any
+    ) -> Any:
+        from types import SimpleNamespace
+
+        if (
+            self.revoked
+            or mandate_id != self.mandate.mandate_id
+            or expected_version != self.mandate.version
+            or payment_agent_id != AGENT.agent_id
+            or not self.mandate.not_before <= datetime.now(UTC) < self.mandate.expires_at
+        ):
             return None
-        return {"mandate_id": mandate_id, "status": "ACTIVE"}
+        return SimpleNamespace(
+            mandate_id=mandate_id,
+            version=self.mandate.version,
+            agent_id=AGENT.agent_id,
+            expires_at=self.mandate.expires_at,
+        )
 
     async def revoke(self) -> None:
         """The user's kill switch: every later proposal and token issue is refused."""
@@ -653,7 +668,9 @@ class ManditGateway:
         self.ledger.append("MANDATE_REVOKED", {"by": "usr_demo_user"})
         await self.layer("mandate", "block", "Revoked by the user")
 
-    async def get_reservation(self, reservation_id: str, *, session: Any = None) -> Any:
+    async def get_reservation(
+        self, reservation_id: str, *, session: Any = None, lock: bool = False
+    ) -> Any:
         p = self.proposals[reservation_id]
         return _Reservation(p)
 
@@ -663,6 +680,7 @@ class _Decision:
         self.decision_id, self.proposal_id, self.outcome = p.decision_id, p.proposal_id, p.outcome
         self.expires_at = datetime.now(UTC) + timedelta(minutes=10)
         self.transaction_id, self.agent_id, self.mandate_id = "txn_demo", p.agent_id, p.mandate_id
+        self.mandate_version = p.inputs.mandate.version
 
 
 class _CheckoutView:
@@ -681,6 +699,7 @@ class _Reservation:
     def __init__(self, p: Proposal) -> None:
         self.reservation_id = self.proposal_id = p.proposal_id
         self.mandate_id, self.status, self.currency = p.mandate_id, "RESERVED", "INR"
+        self.mandate_version = p.inputs.mandate.version
         self.amount_minor = int(p.checkout.payload["total_minor"])
 
 

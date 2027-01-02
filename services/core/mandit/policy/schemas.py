@@ -289,12 +289,14 @@ class DecisionResult:
 
 @dataclass(frozen=True)
 class Decision:
-    """Canonical Policy Decision representation matching migration 0004 and API response."""
+    """Canonical policy decision, including the evaluated mandate when available."""
 
     decision_id: str
     proposal_id: str
     proposal_hash: str
     transaction_id: str
+    mandate_id: str | None
+    mandate_version: int | None
     attempt: int
     outcome: DecisionOutcome
     stage: EvaluationStage
@@ -321,6 +323,8 @@ class Decision:
             "proposal_id": self.proposal_id,
             "proposal_hash": self.proposal_hash,
             "transaction_id": self.transaction_id,
+            "mandate_id": self.mandate_id,
+            "mandate_version": self.mandate_version,
             "attempt": self.attempt,
             "outcome": str(self.outcome.value if hasattr(self.outcome, "value") else self.outcome),
             "stage": str(self.stage.value if hasattr(self.stage, "value") else self.stage),

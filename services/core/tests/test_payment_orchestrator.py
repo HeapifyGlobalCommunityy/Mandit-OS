@@ -7,7 +7,9 @@ Per docs/modules/04-policy-and-payments.md §8 and docs/REFERENCE.md §9.4, §12
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import create_engine
@@ -38,6 +40,7 @@ from mandit.payments.service import (
     DecisionNotAllowError,
     DecisionNotFoundError,
     IdempotencyConflictError,
+    MandateInvalidError,
     PaymentAlreadyExistsError,
     PaymentError,
     PaymentOrchestratorImpl,
@@ -65,6 +68,7 @@ class MockDecision:
         expires_at: datetime | None = None,
         transaction_id: str = "txn_test_001",
         mandate_id: str = "man_test_001",
+        mandate_version: int = 1,
         proposal_hash: str = "sha256:proposal_hash_001",
     ) -> None:
         self.proposal_hash = proposal_hash
@@ -74,6 +78,7 @@ class MockDecision:
         self.expires_at = expires_at or (datetime.now(UTC) + timedelta(minutes=15))
         self.transaction_id = transaction_id
         self.mandate_id = mandate_id
+        self.mandate_version = mandate_version
 
 
 class MockProposal:
@@ -156,6 +161,8 @@ class MockMandateClient:
         proposal_id: str,
         amount_minor: int,
         currency: str,
+        *,
+        mandate_version: int,
         session: Any = None,
     ) -> Any:
         if self.fail_reserve:
@@ -163,6 +170,7 @@ class MockMandateClient:
         return {
             "reservation_id": self.reservation_id,
             "mandate_id": mandate_id,
+            "mandate_version": mandate_version,
             "proposal_id": proposal_id,
             "amount_minor": amount_minor,
             "currency": currency,
@@ -418,6 +426,75 @@ def orchestrator_setup():
 # =============================================================================
 # TEST CASES
 # =============================================================================
+
+
+@pytest.mark.anyio
+async def test_amended_mandate_reserves_the_approved_version(orchestrator_setup, db_session):
+    orch = orchestrator_setup["orchestrator"]
+    decision = orch.decision_provider.decision
+    decision.mandate_version = 3
+    reserve = AsyncMock(wraps=orch.mandate_client.reserve_spend)
+    orch.mandate_client.reserve_spend = reserve
+    response = await orch.execute(decision.proposal_id, "idem_v3", session=db_session)
+    assert response.status == PaymentStatus.CAPTURED
+    assert reserve.await_args.kwargs["mandate_id"] == decision.mandate_id
+    assert reserve.await_args.kwargs["mandate_version"] == 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("source", "field", "value"),
+    [
+        ("decision", "mandate_id", None),
+        ("decision", "mandate_id", "man_other"),
+        ("proposal", "mandate_id", None),
+        ("proposal", "mandate_version", 2),
+        *(("decision", "mandate_version", version) for version in (None, True, 0, -1, 1.0, "1")),
+    ],
+)
+async def test_invalid_binding_never_reserves_or_issues(
+    orchestrator_setup, db_session, source, field, value
+):
+    orch = orchestrator_setup["orchestrator"]
+    decision = orch.decision_provider.decision
+    target = decision if source == "decision" else orch.grounding_client.proposal
+    setattr(target, field, value)
+    orch.mandate_client.reserve_spend = AsyncMock()
+    with pytest.raises(MandateInvalidError):
+        await orch.execute(decision.proposal_id, "idem_invalid", session=db_session)
+    orch.mandate_client.reserve_spend.assert_not_awaited()
+    assert not orch.token_service.issued_tokens
+
+
+@pytest.mark.anyio
+async def test_registry_refuses_superseded_version_before_issue(orchestrator_setup, db_session):
+    orch = orchestrator_setup["orchestrator"]
+    reserve = AsyncMock(side_effect=ValueError("MANDATE_SUPERSEDED"))
+    orch.mandate_client.reserve_spend = reserve
+    with pytest.raises(SpendReservationError, match="MANDATE_SUPERSEDED"):
+        await orch.execute("prop_test_001", "idem_superseded", session=db_session)
+    assert reserve.await_args.kwargs["mandate_version"] == 1
+    assert not orch.token_service.issued_tokens
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reservation",
+    [
+        {"reservation_id": "res_old", "mandate_id": "man_test_001"},
+        {"reservation_id": "res_other", "mandate_id": "man_other", "mandate_version": 1},
+        SimpleNamespace(reservation_id="res_v2", mandate_id="man_test_001", mandate_version=2),
+        SimpleNamespace(reservation_id="res_bad", mandate_id="man_test_001", mandate_version=True),
+    ],
+)
+async def test_reservation_binding_required_before_issue(
+    orchestrator_setup, db_session, reservation
+):
+    orch = orchestrator_setup["orchestrator"]
+    orch.mandate_client.reserve_spend = AsyncMock(return_value=reservation)
+    with pytest.raises(SpendReservationError):
+        await orch.execute("prop_test_001", "idem_mismatch", session=db_session)
+    assert not orch.token_service.issued_tokens
 
 
 @pytest.mark.anyio

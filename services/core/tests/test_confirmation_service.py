@@ -98,7 +98,7 @@ class MockGroundingService:
             def __init__(self, p_hash: str):
                 self.proposal_hash = p_hash
                 self.transaction_id = f"txn_{proposal_id}"
-                self.mandate_id = "man_test_01"
+                self.mandate_id = "man_01JD3Y00000000000000000001"
                 self.agent_id = "agent_test_01"
                 self.payment_method = "CARD_TOKEN"
 
@@ -340,6 +340,8 @@ def test_setup():
     # Initial decision record
     initial_decision = DecisionModel(
         decision_id=initial_decision_id,
+        mandate_id=mandate.mandate_id,
+        mandate_version=mandate.version,
         proposal_id=proposal_id,
         proposal_hash=proposal_hash,
         transaction_id="txn_01JD3Y9X000000000000000001",

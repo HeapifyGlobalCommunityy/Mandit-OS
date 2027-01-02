@@ -34,6 +34,7 @@ class MandateSpendRow(Base):
     __tablename__ = "mandate_spend"
     reservation_id: Mapped[str] = mapped_column(primary_key=True)
     mandate_id: Mapped[str]
+    mandate_version: Mapped[int | None]
     proposal_id: Mapped[str] = mapped_column(unique=True)
     amount_minor: Mapped[int] = mapped_column(BigInteger)
     currency: Mapped[str] = mapped_column(CHAR(3))

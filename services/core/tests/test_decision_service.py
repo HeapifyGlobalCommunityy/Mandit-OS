@@ -230,6 +230,8 @@ def test_allow_evaluation_persistence_and_signing(db_session, signer, base_input
             "expires_at": decision.expires_at.isoformat(),
             "inputs_hash": decision.inputs_hash,
             "inputs_snapshot_id": decision.inputs_snapshot_id,
+            "mandate_id": base_inputs.mandate.mandate_id,
+            "mandate_version": base_inputs.mandate.version,
             "outcome": "ALLOW",
             "policy_version": "policy-1.0.0",
             "proposal_hash": base_inputs.proposal_hash,
@@ -246,6 +248,8 @@ def test_allow_evaluation_persistence_and_signing(db_session, signer, base_input
         stored_model = await repo.get_decision(db_session, decision.decision_id)
         assert stored_model is not None
         assert stored_model.decision_id == decision.decision_id
+        assert stored_model.mandate_id == base_inputs.mandate.mandate_id
+        assert stored_model.mandate_version == base_inputs.mandate.version
         assert stored_model.outcome == "ALLOW"
         assert stored_model.stage == "TRUST_SCORE"
         assert float(stored_model.trust_score) == 0.95
@@ -574,6 +578,12 @@ def test_retrieve_more_two_attempt_flow(db_session, signer, base_inputs):
         m2 = await repo.get_decision(db_session, att2_dec_id)
         assert m1 is not None and m1.attempt == 1 and m1.outcome == "RETRIEVE_MORE"
         assert m2 is not None and m2.attempt == 2 and m2.outcome == "STEP_UP"
+        for model in (m1, m2):
+            payload = model.to_schema().to_dict()
+            signature = payload.pop("signature")
+            assert payload["mandate_id"] == base_inputs.mandate.mandate_id
+            assert payload["mandate_version"] == base_inputs.mandate.version
+            assert verify_envelope(signature, payload, signer.public_key)
 
     asyncio.run(_run())
 
